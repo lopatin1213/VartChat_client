@@ -29,6 +29,7 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen> {
   final _phoneController = TextEditingController();
   final _passwordController = TextEditingController();
+  final _passwordRepeatController = TextEditingController();
   final _firstNameController = TextEditingController();
   final _lastNameController = TextEditingController();
   final _usernameController = TextEditingController();
@@ -63,6 +64,7 @@ class _LoginScreenState extends State<LoginScreen> {
   void dispose() {
     _phoneController.dispose();
     _passwordController.dispose();
+    _passwordRepeatController.dispose();
     _firstNameController.dispose();
     _lastNameController.dispose();
     _usernameController.dispose();
@@ -179,6 +181,43 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
+  /// Возвращает текст ошибки или null, если данные корректны.
+  /// Проверяется только регистрация: телефон в международном формате
+  /// (начинается с +), username без '@' и спецсимволов, совпадение паролей.
+  String? _validateRegistration(String phone, String password) {
+    final phonePattern = RegExp(r'^\+\d{7,15}$');
+    if (!phonePattern.hasMatch(phone)) {
+      return 'Телефон должен быть в формате +7XXXXXXXXXX (с плюсом и только цифрами)';
+    }
+
+    final repeat = _passwordRepeatController.text.trim();
+    if (repeat.isEmpty) {
+      return 'Повторите пароль';
+    }
+    if (repeat != password) {
+      return 'Пароли не совпадают';
+    }
+
+    final username = _usernameController.text.trim();
+    if (username.isEmpty) {
+      return 'Username обязателен';
+    }
+    final usernamePattern = RegExp(r'^[A-Za-z0-9_]{3,32}$');
+    if (!usernamePattern.hasMatch(username)) {
+      return 'Username: 3–32 символа, только латиница, цифры и _, без @ и спецсимволов';
+    }
+
+    final firstName = _firstNameController.text.trim();
+    final lastName = _lastNameController.text.trim();
+    if (firstName.isEmpty) {
+      return 'Укажите имя';
+    }
+    if (lastName.isEmpty) {
+      return 'Укажите фамилию';
+    }
+    return null;
+  }
+
   Future<void> _connectAndAuth({String? restoreToken}) async {
     setState(() {
       _isLoading = true;
@@ -242,6 +281,13 @@ class _LoginScreenState extends State<LoginScreen> {
         final password = _passwordController.text.trim();
         if (phone.isEmpty || password.isEmpty) {
           throw Exception('Телефон и пароль обязательны');
+        }
+
+        if (_isRegister) {
+          final validationError = _validateRegistration(phone, password);
+          if (validationError != null) {
+            throw Exception(validationError);
+          }
         }
 
         final deviceName = await _getDeviceName();
@@ -563,15 +609,52 @@ class _LoginScreenState extends State<LoginScreen> {
                 autofillHints: const [AutofillHints.telephoneNumber],
               ),
               const SizedBox(height: 16),
-              TextField(
-                controller: _passwordController,
-                decoration: const InputDecoration(labelText: 'Пароль'),
-                obscureText: true,
-                autofillHints: _isRegister
-                    ? const [AutofillHints.newPassword]
-                    : const [AutofillHints.password],
-              ),
               if (_isRegister) ...[
+                const SizedBox(height: 8),
+                const Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    'Данные для входа',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _passwordController,
+                  decoration: const InputDecoration(
+                    labelText: 'Пароль',
+                    helperText: 'Минимум 6 символов',
+                  ),
+                  obscureText: true,
+                  autofillHints: const [AutofillHints.newPassword],
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: _passwordRepeatController,
+                  decoration: const InputDecoration(labelText: 'Повторить пароль'),
+                  obscureText: true,
+                  autofillHints: const [AutofillHints.newPassword],
+                ),
+                const SizedBox(height: 24),
+                const Divider(),
+                const SizedBox(height: 8),
+                const Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    'Профиль',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _usernameController,
+                  decoration: const InputDecoration(
+                    labelText: 'Username',
+                    helperText: 'Без @, только латиница, цифры и _',
+                    prefixText: '@',
+                  ),
+                  autofillHints: const [AutofillHints.username],
+                ),
                 const SizedBox(height: 16),
                 TextField(
                   controller: _firstNameController,
@@ -584,11 +667,13 @@ class _LoginScreenState extends State<LoginScreen> {
                   decoration: const InputDecoration(labelText: 'Фамилия'),
                   autofillHints: const [AutofillHints.familyName],
                 ),
+              ] else ...[
                 const SizedBox(height: 16),
                 TextField(
-                  controller: _usernameController,
-                  decoration: const InputDecoration(labelText: 'Username'),
-                  autofillHints: const [AutofillHints.username],
+                  controller: _passwordController,
+                  decoration: const InputDecoration(labelText: 'Пароль'),
+                  obscureText: true,
+                  autofillHints: const [AutofillHints.password],
                 ),
               ],
               const SizedBox(height: 24),

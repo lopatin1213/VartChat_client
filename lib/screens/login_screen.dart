@@ -40,6 +40,11 @@ class _LoginScreenState extends State<LoginScreen> {
   String? _errorMessage;
   String _serverAddress = 'vartchat.alwaysdata.net';
 
+  Timer? _usernameDebounce;
+  String? _usernameStatus; // null | 'checking' | 'free' | 'taken' | 'invalid' | 'error'
+  String? _usernameStatusText;
+  bool _usernameBusy = false;
+
   final WebSocketService _wsService = WebSocketService();
   StreamSubscription? _subscription;
   final List<ChatMessage> _historyMessages = [];
@@ -62,6 +67,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   void dispose() {
+    _usernameDebounce?.cancel();
     _phoneController.dispose();
     _passwordController.dispose();
     _passwordRepeatController.dispose();
@@ -178,6 +184,59 @@ class _LoginScreenState extends State<LoginScreen> {
       } catch (e) {
         print('[UI] Ошибка восстановления сессии: $e');
       }
+    }
+  }
+
+  /// Планирует проверку занятости username через 5 секунд после последнего ввода.
+  /// Повторный вызов сбрасывает таймер, поэтому запрос уходит только после паузы.
+  void _scheduleUsernameCheck(String value) {
+    _usernameDebounce?.cancel();
+    final candidate = value.trim().replaceAll('@', '');
+    if (candidate.isEmpty) {
+      if (mounted) {
+        setState(() {
+          _usernameStatus = null;
+          _usernameStatusText = null;
+        });
+      }
+      return;
+    }
+    _usernameDebounce = Timer(const Duration(seconds: 5), () {
+      _checkUsernameAvailability(candidate);
+    });
+  }
+
+  /// Отправляет серверу /checkusername и обновляет статус под полем.
+  /// Сервер отвечает строкой "checkusername|<status>|<text>".
+  Future<void> _checkUsernameAvailability(String candidate) async {
+    if (_usernameBusy || !mounted) return;
+    final pattern = RegExp(r'^[A-Za-z0-9_]{3,32}$');
+    if (!pattern.hasMatch(candidate)) {
+      setState(() {
+        _usernameStatus = 'invalid';
+        _usernameStatusText = 'Только латиница, цифры и _, 3-32 символа';
+      });
+      return;
+    }
+    if (!_wsService.isConnected) {
+      setState(() {
+        _usernameStatus = 'error';
+        _usernameStatusText = 'Нет соединения с сервером';
+      });
+      return;
+    }
+
+    _usernameBusy = true;
+    setState(() {
+      _usernameStatus = 'checking';
+      _usernameStatusText = 'Проверяю...';
+    });
+    try {
+      await _wsService.sendCommand('/checkusername $candidate');
+    } catch (e) {
+      print('[UI] checkusername error: $e');
+    } finally {
+      _usernameBusy = false;
     }
   }
 
@@ -375,6 +434,37 @@ class _LoginScreenState extends State<LoginScreen> {
 
       if (type == Protocol.MSG_TYPE_SYSTEM) {
         final text = Protocol.readString(payload, 0);
+
+        if (text.startsWith('checkusername|')) {
+          final parts = text.split('|');
+          final status = parts.length > 1 ? parts[1] : 'error';
+          String statusText;
+          switch (status) {
+            case 'free':
+              statusText = 'Username свободен';
+              break;
+            case 'taken':
+              statusText = 'Username уже занят';
+              break;
+            case 'invalid':
+              statusText = parts.length > 2
+                  ? parts[2]
+                  : 'Only Latin letters, digits and _';
+              statusText = 'Только латиница, цифры и _, 3–32 символа';
+              break;
+            default:
+              statusText = parts.length > 2
+                  ? 'Ошибка проверки: ${parts[2]}'
+                  : 'Не удалось проверить username';
+          }
+          if (mounted) {
+            setState(() {
+              _usernameStatus = status;
+              _usernameStatusText = statusText;
+            });
+          }
+          return;
+        }
 
         if (text.contains('Недействительный токен') ||
             text.contains('Ошибка восстановления') ||
@@ -648,10 +738,18 @@ class _LoginScreenState extends State<LoginScreen> {
                 const SizedBox(height: 8),
                 TextField(
                   controller: _usernameController,
-                  decoration: const InputDecoration(
+                  onChanged: _scheduleUsernameCheck,
+                  decoration: InputDecoration(
                     labelText: 'Username',
-                    helperText: 'Без @, только латиница, цифры и _',
+                    helperText: _usernameStatusText ?? 'Без @, только латиница, цифры и _',
                     prefixText: '@',
+                    helperStyle: TextStyle(
+                      color: switch (_usernameStatus) {
+                        'taken' || 'invalid' || 'error' => Colors.red,
+                        'free' => Colors.green,
+                        _ => null,
+                      },
+                    ),
                   ),
                   autofillHints: const [AutofillHints.username],
                 ),
@@ -680,7 +778,9 @@ class _LoginScreenState extends State<LoginScreen> {
               _buildAgreementCheckbox(),
               const SizedBox(height: 16),
               ElevatedButton(
-                onPressed: (!_isAgreed || _isLoading) ? null : _onLoginPressed,
+                onPressed: (!_isAgreed || _isLoading || (_isRegister && _usernameStatus == 'taken'))
+                    ? null
+                    : _onLoginPressed,
                 style: ElevatedButton.styleFrom(
                   minimumSize: const Size(double.infinity, 50),
                 ),

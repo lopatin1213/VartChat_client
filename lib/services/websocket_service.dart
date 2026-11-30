@@ -197,6 +197,21 @@ class WebSocketService {
     _sendData(packet);
   }
 
+  /// Отправляет 0x04 с произвольным телом (например register_check).
+  /// Шифруется тем же сессионным ключом, что и обычная авторизация.
+  Future<void> sendAuthRaw(String authData, {bool isBackground = false}) async {
+    if (_channel == null || _sessionKey == null) throw Exception('Not ready');
+
+    final plaintext = Uint8List.fromList(utf8.encode(authData));
+    final result = await CryptoService.encryptAesGcm(plaintext, _sessionKey!);
+    final packet = Protocol.buildEncryptedAuthPacket(
+      result.nonce,
+      result.ciphertext,
+      isBackground,
+    );
+    _sendData(packet);
+  }
+
   Future<void> sendToken(String token, {String? fcmToken, String device = 'flutter', bool isBackground = false}) async {
     if (_channel == null || _sessionKey == null) throw Exception('Not ready');
 

@@ -18,6 +18,7 @@ import '../services/database_service.dart';
 import '../services/fcm_service.dart';
 import '../models/message.dart';
 import 'chat_list_screen.dart';
+import 'register_identity_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -40,10 +41,10 @@ class _LoginScreenState extends State<LoginScreen> {
   String? _errorMessage;
   String _serverAddress = 'vartchat.alwaysdata.net';
 
-  Timer? _usernameDebounce;
-  String? _usernameStatus; // null | 'checking' | 'free' | 'taken' | 'invalid' | 'error'
-  String? _usernameStatusText;
-  bool _usernameBusy = false;
+  Timer? _phoneDebounce;
+  String? _phoneStatus; // null | 'checking' | 'free' | 'taken' | 'error'
+  String? _phoneStatusText;
+  Completer<String>? _pendingCheck;
 
   final WebSocketService _wsService = WebSocketService();
   StreamSubscription? _subscription;
@@ -67,7 +68,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
   @override
   void dispose() {
-    _usernameDebounce?.cancel();
+    _phoneDebounce?.cancel();
     _phoneController.dispose();
     _passwordController.dispose();
     _passwordRepeatController.dispose();
@@ -187,95 +188,97 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  /// Планирует проверку занятости username через 5 секунд после последнего ввода.
+  /// Планирует проверку телефона через 3 секунды после последнего ввода.
   /// Повторный вызов сбрасывает таймер, поэтому запрос уходит только после паузы.
-  void _scheduleUsernameCheck(String value) {
-    _usernameDebounce?.cancel();
-    final candidate = value.trim().replaceAll('@', '');
-    if (candidate.isEmpty) {
+  void _schedulePhoneCheck(String value) {
+    _phoneDebounce?.cancel();
+    final candidate = value.trim();
+    if (candidate.isEmpty || !_phonePattern.hasMatch(candidate)) {
       if (mounted) {
         setState(() {
-          _usernameStatus = null;
-          _usernameStatusText = null;
+          _phoneStatus = null;
+          _phoneStatusText = null;
         });
       }
       return;
     }
-    _usernameDebounce = Timer(const Duration(seconds: 5), () {
-      _checkUsernameAvailability(candidate);
+    _phoneDebounce = Timer(const Duration(seconds: 3), () {
+      _runPhoneCheck(candidate);
     });
   }
 
-  /// Отправляет серверу /checkusername и обновляет статус под полем.
-  /// Сервер отвечает строкой "checkusername|<status>|<text>".
-  Future<void> _checkUsernameAvailability(String candidate) async {
-    if (_usernameBusy || !mounted) return;
-    final pattern = RegExp(r'^[A-Za-z0-9_]{3,32}$');
-    if (!pattern.hasMatch(candidate)) {
-      setState(() {
-        _usernameStatus = 'invalid';
-        _usernameStatusText = 'Только латиница, цифры и _, 3-32 символа';
-      });
-      return;
-    }
-    if (!_wsService.isConnected) {
-      setState(() {
-        _usernameStatus = 'error';
-        _usernameStatusText = 'Нет соединения с сервером';
-      });
-      return;
-    }
-
-    _usernameBusy = true;
+  Future<void> _runPhoneCheck(String phone) async {
+    if (!mounted) return;
     setState(() {
-      _usernameStatus = 'checking';
-      _usernameStatusText = 'Проверяю...';
+      _phoneStatus = 'checking';
+      _phoneStatusText = 'Проверяю...';
     });
+    final verdict = await _sendRegisterCheck(phone, null);
+    if (!mounted) return;
+    setState(() {
+      switch (verdict) {
+        case 'free':
+          _phoneStatus = 'free';
+          _phoneStatusText = 'Телефон свободен';
+        case 'taken':
+          _phoneStatus = 'taken';
+          _phoneStatusText = 'Этот телефон уже зарегистрирован';
+        default:
+          _phoneStatus = 'error';
+          _phoneStatusText = 'Не удалось проверить';
+      }
+    });
+  }
+
+  /// Подключается к серверу без авторизации: register_check доступен
+  /// сразу после handshake, до входа в аккаунт.
+  Future<bool> _ensureConnected() async {
+    if (_wsService.isConnected) return true;
     try {
-      await _wsService.sendCommand('/checkusername $candidate');
+      await _wsService.connect(_serverAddress);
+      final hsErr = await _wsService.performHandshake();
+      if (hsErr != null) {
+        await _wsService.disconnect();
+        return false;
+      }
+      _subscription?.cancel();
+      _subscription = _wsService.onMessage.listen(_handleIncomingMessage);
+      await StorageService.saveServer(_serverAddress);
+      return true;
     } catch (e) {
-      print('[UI] checkusername error: $e');
-    } finally {
-      _usernameBusy = false;
+      debugPrint('[UI] connect error: $e');
+      return false;
     }
   }
 
+  /// Отправляет 0x04 с командой register_check и ждёт ответ сервера.
+  /// Возвращает 'free', 'taken', 'invalid' или 'error'.
+  Future<String> _sendRegisterCheck(String phone, String? username) async {
+    if (!await _ensureConnected()) return 'error';
+    if (_pendingCheck != null) return 'error';
+
+    final completer = Completer<String>();
+    _pendingCheck = completer;
+    try {
+      final payload = username == null
+          ? 'register_check|$phone|'
+          : 'register_check|$phone|$username';
+      await _wsService.sendAuthRaw(payload);
+      return await completer.future.timeout(
+        const Duration(seconds: 8),
+        onTimeout: () => 'error',
+      );
+    } catch (e) {
+      debugPrint('[UI] register_check error: $e');
+      return 'error';
+    } finally {
+      if (identical(_pendingCheck, completer)) _pendingCheck = null;
+    }
+  }
   /// Возвращает текст ошибки или null, если данные корректны.
   /// Проверяется только регистрация: телефон в международном формате
   /// (начинается с +), username без '@' и спецсимволов, совпадение паролей.
-  String? _validateRegistration(String phone, String password) {
-    final phonePattern = RegExp(r'^\+\d{7,15}$');
-    if (!phonePattern.hasMatch(phone)) {
-      return 'Телефон должен быть в формате +7XXXXXXXXXX (с плюсом и только цифрами)';
-    }
-
-    final repeat = _passwordRepeatController.text.trim();
-    if (repeat.isEmpty) {
-      return 'Повторите пароль';
-    }
-    if (repeat != password) {
-      return 'Пароли не совпадают';
-    }
-
-    final username = _usernameController.text.trim();
-    if (username.isEmpty) {
-      return 'Username обязателен';
-    }
-    final usernamePattern = RegExp(r'^[A-Za-z0-9_]{3,32}$');
-    if (!usernamePattern.hasMatch(username)) {
-      return 'Username: 3–32 символа, только латиница, цифры и _, без @ и спецсимволов';
-    }
-
-    final firstName = _firstNameController.text.trim();
-    final lastName = _lastNameController.text.trim();
-    if (firstName.isEmpty) {
-      return 'Укажите имя';
-    }
-    if (lastName.isEmpty) {
-      return 'Укажите фамилию';
-    }
-    return null;
-  }
+  static final _phonePattern = RegExp(r'^\+\d{7,15}$');
 
   Future<void> _connectAndAuth({String? restoreToken}) async {
     setState(() {
@@ -340,13 +343,6 @@ class _LoginScreenState extends State<LoginScreen> {
         final password = _passwordController.text.trim();
         if (phone.isEmpty || password.isEmpty) {
           throw Exception('Телефон и пароль обязательны');
-        }
-
-        if (_isRegister) {
-          final validationError = _validateRegistration(phone, password);
-          if (validationError != null) {
-            throw Exception(validationError);
-          }
         }
 
         final deviceName = await _getDeviceName();
@@ -435,32 +431,42 @@ class _LoginScreenState extends State<LoginScreen> {
       if (type == Protocol.MSG_TYPE_SYSTEM) {
         final text = Protocol.readString(payload, 0);
 
-        if (text.startsWith('checkusername|')) {
+        if (text.startsWith('reject|') || text.startsWith('valid|')) {
           final parts = text.split('|');
-          final status = parts.length > 1 ? parts[1] : 'error';
-          String statusText;
-          switch (status) {
-            case 'free':
-              statusText = 'Username свободен';
-              break;
-            case 'taken':
-              statusText = 'Username уже занят';
-              break;
-            case 'invalid':
-              statusText = parts.length > 2
-                  ? parts[2]
-                  : 'Only Latin letters, digits and _';
-              statusText = 'Только латиница, цифры и _, 3–32 символа';
-              break;
-            default:
-              statusText = parts.length > 2
-                  ? 'Ошибка проверки: ${parts[2]}'
-                  : 'Не удалось проверить username';
+          final verdict = parts.length > 1 ? parts[1].trim() : '';
+          final pending = _pendingCheck;
+          if (pending != null && !pending.isCompleted) {
+            pending.complete(
+              text.startsWith('valid|')
+                  ? 'free'
+                  : switch (verdict) {
+                      'username' => 'taken',
+                      'invalid' => 'invalid',
+                      'phone' => 'taken',
+                      _ => 'error',
+                    },
+            );
+            return;
           }
           if (mounted) {
             setState(() {
-              _usernameStatus = status;
-              _usernameStatusText = statusText;
+              if (text.startsWith('valid|')) {
+                _phoneStatus = 'free';
+                _phoneStatusText = 'Телефон свободен';
+              } else if (verdict == 'phone') {
+                _phoneStatus = 'taken';
+                _phoneStatusText = 'Этот телефон уже зарегистрирован';
+              } else if (verdict == 'username') {
+                _phoneStatus = 'taken';
+                _phoneStatusText = 'Username уже занят';
+              } else if (verdict == 'invalid') {
+                _phoneStatus = 'invalid';
+                _phoneStatusText =
+                    'Username: 3–32 символа, только латиница, цифры и _';
+              } else {
+                _phoneStatus = 'error';
+                _phoneStatusText = 'Не удалось проверить';
+              }
             });
           }
           return;
@@ -612,7 +618,56 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Future<void> _onLoginPressed() async {
     if (!_isAgreed) return;
+
+    if (!_isRegister) {
+      await _connectAndAuth();
+      return;
+    }
+
+    final phone = _phoneController.text.trim();
+    final password = _passwordController.text.trim();
+    if (phone.isEmpty || password.isEmpty) {
+      setState(() => _errorMessage = 'Телефон и пароль обязательны');
+      return;
+    }
+
+    final stepOneError = _validateCredentials(phone, password);
+    if (stepOneError != null) {
+      setState(() => _errorMessage = stepOneError);
+      return;
+    }
+
+    final identity = await Navigator.push<IdentityData>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => RegisterIdentityScreen(
+          phone: phone,
+          checkUsername: (name) => _sendRegisterCheck(phone, name),
+        ),
+      ),
+    );
+    if (identity == null || !mounted) return;
+
+    _usernameController.text = identity.username;
+    _firstNameController.text = identity.firstName;
+    _lastNameController.text = identity.lastName;
+
     await _connectAndAuth();
+  }
+
+  /// Первый шаг регистрации: только телефон и пароль.
+  String? _validateCredentials(String phone, String password) {
+    if (!_phonePattern.hasMatch(phone)) {
+      return 'Телефон должен быть в формате +7XXXXXXXXXX (с плюсом и только цифрами)';
+    }
+    final repeat = _passwordRepeatController.text.trim();
+    if (repeat.isEmpty) {
+      return 'Повторите пароль';
+    }
+    if (repeat != password) {
+      return 'Пароли не совпадают';
+    }
+    return null;
   }
 
   Widget _buildAgreementCheckbox() {
@@ -694,7 +749,18 @@ class _LoginScreenState extends State<LoginScreen> {
               ],
               TextField(
                 controller: _phoneController,
-                decoration: const InputDecoration(labelText: 'Телефон'),
+                onChanged: _isRegister ? _schedulePhoneCheck : null,
+                decoration: InputDecoration(
+                  labelText: 'Телефон',
+                  helperText: _phoneStatusText,
+                  helperStyle: TextStyle(
+                    color: switch (_phoneStatus) {
+                      'taken' || 'error' => Colors.red,
+                      'free' => Colors.green,
+                      _ => null,
+                    },
+                  ),
+                ),
                 keyboardType: TextInputType.phone,
                 autofillHints: const [AutofillHints.telephoneNumber],
               ),
@@ -725,47 +791,6 @@ class _LoginScreenState extends State<LoginScreen> {
                   obscureText: true,
                   autofillHints: const [AutofillHints.newPassword],
                 ),
-                const SizedBox(height: 24),
-                const Divider(),
-                const SizedBox(height: 8),
-                const Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    'Профиль',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _usernameController,
-                  onChanged: _scheduleUsernameCheck,
-                  decoration: InputDecoration(
-                    labelText: 'Username',
-                    helperText: _usernameStatusText ?? 'Без @, только латиница, цифры и _',
-                    prefixText: '@',
-                    helperStyle: TextStyle(
-                      color: switch (_usernameStatus) {
-                        'taken' || 'invalid' || 'error' => Colors.red,
-                        'free' => Colors.green,
-                        _ => null,
-                      },
-                    ),
-                  ),
-                  autofillHints: const [AutofillHints.username],
-                ),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: _firstNameController,
-                  decoration: const InputDecoration(labelText: 'Имя'),
-                  autofillHints: const [AutofillHints.givenName],
-                ),
-                const SizedBox(height: 16),
-                TextField(
-                  controller: _lastNameController,
-                  decoration: const InputDecoration(labelText: 'Фамилия'),
-                  autofillHints: const [AutofillHints.familyName],
-                ),
-              ] else ...[
                 const SizedBox(height: 16),
                 TextField(
                   controller: _passwordController,
@@ -778,7 +803,7 @@ class _LoginScreenState extends State<LoginScreen> {
               _buildAgreementCheckbox(),
               const SizedBox(height: 16),
               ElevatedButton(
-                onPressed: (!_isAgreed || _isLoading || (_isRegister && _usernameStatus == 'taken'))
+                onPressed: (!_isAgreed || _isLoading || (_isRegister && _phoneStatus == 'taken'))
                     ? null
                     : _onLoginPressed,
                 style: ElevatedButton.styleFrom(

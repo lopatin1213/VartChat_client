@@ -25,12 +25,11 @@ class BackgroundSender {
 
     debugPrint('>>> [BG SEND] 1. Начало отправки ответа для msgId=$msgId');
 
-    const secureStorage = FlutterSecureStorage();
     final prefs = await SharedPreferences.getInstance();
     final wsService = WebSocketService();
 
     try {
-      final token = await secureStorage.read(key: 'token');
+      final token = await StorageService.getToken();
       final server = prefs.getString('server');
       final username = prefs.getString('username');
 
@@ -153,12 +152,11 @@ class BackgroundSender {
 
     debugPrint('>>> [BG READ] 1. Начало отправки read для msgId=$msgId, kind=$kind');
 
-    const secureStorage = FlutterSecureStorage();
     final prefs = await SharedPreferences.getInstance();
     final wsService = WebSocketService();
 
     try {
-      final token = await secureStorage.read(key: 'token');
+      final token = await StorageService.getToken();
       final server = prefs.getString('server');
       final username = prefs.getString('username');
 

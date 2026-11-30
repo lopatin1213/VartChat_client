@@ -1,5 +1,6 @@
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
 
 class StorageService {
   static const String _keyServer = 'server';
@@ -9,6 +10,38 @@ class StorageService {
   static const String _keyLastContactsSync = 'last_contacts_sync';
 
   static const _secureStorage = FlutterSecureStorage();
+
+  /// На Linux flutter_secure_storage требует libsecret и работающий
+  /// D-Bus/Secret Service, которых нельзя гарантировать внутри приложения,
+  /// поэтому там храним те же значения обычным SharedPreferences.
+  static bool get _useSecureStorage =>
+      defaultTargetPlatform != TargetPlatform.linux;
+
+  static Future<void> _writeValue(String key, String value) async {
+    if (_useSecureStorage) {
+      await _secureStorage.write(key: key, value: value);
+      return;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(key, value);
+  }
+
+  static Future<String?> _readValue(String key) async {
+    if (_useSecureStorage) {
+      return _secureStorage.read(key: key);
+    }
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(key);
+  }
+
+  static Future<void> _deleteValue(String key) async {
+    if (_useSecureStorage) {
+      await _secureStorage.delete(key: key);
+      return;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(key);
+  }
 
   static Future<void> saveServer(String server) async {
     final prefs = await SharedPreferences.getInstance();
@@ -48,11 +81,11 @@ class StorageService {
   }
 
   static Future<void> saveToken(String token) async {
-    await _secureStorage.write(key: _keyToken, value: token);
+    await _writeValue(_keyToken, token);
   }
 
   static Future<String?> getToken() async {
-    return await _secureStorage.read(key: _keyToken);
+    return await _readValue(_keyToken);
   }
 
   static Future<void> clearAll() async {
@@ -61,20 +94,20 @@ class StorageService {
     await prefs.remove(_keyUsername);
     await prefs.remove(_keyUserId);
     await prefs.remove(_keyLastContactsSync);
-    await _secureStorage.delete(key: _keyToken);
+    await _deleteValue(_keyToken);
   }
 
   static Future<void> savePendingReply(String chatKey, String text) async {
-    await _secureStorage.write(key: 'pending_reply_chat', value: chatKey);
-    await _secureStorage.write(key: 'pending_reply_text', value: text);
+    await _writeValue('pending_reply_chat', chatKey);
+    await _writeValue('pending_reply_text', text);
   }
 
   static Future<Map<String, String>?> getPendingReply() async {
-    final chat = await _secureStorage.read(key: 'pending_reply_chat');
-    final text = await _secureStorage.read(key: 'pending_reply_text');
+    final chat = await _readValue('pending_reply_chat');
+    final text = await _readValue('pending_reply_text');
     if (chat != null && text != null) {
-      await _secureStorage.delete(key: 'pending_reply_chat');
-      await _secureStorage.delete(key: 'pending_reply_text');
+      await _deleteValue('pending_reply_chat');
+      await _deleteValue('pending_reply_text');
       return {'chatKey': chat, 'text': text};
     }
     return null;

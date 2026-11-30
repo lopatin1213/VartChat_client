@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_rustore_update/flutter_rustore_update.dart';
 import '../services/websocket_service.dart';
+import '../services/storage_service.dart';
 import '../services/fcm_service.dart';
 import '../services/protocol.dart';
 import 'chat_list_screen.dart';
@@ -27,10 +27,9 @@ class _SplashScreenState extends State<SplashScreen> {
   Future<void> _checkAuth() async {
     await Future.delayed(const Duration(milliseconds: 800));
 
-    const secureStorage = FlutterSecureStorage();
     final prefs = await SharedPreferences.getInstance();
 
-    final token = await secureStorage.read(key: 'token');
+    final token = await StorageService.getToken();
     final username = prefs.getString('username');
     final server = prefs.getString('server');
 

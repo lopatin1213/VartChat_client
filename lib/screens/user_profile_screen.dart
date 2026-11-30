@@ -40,6 +40,12 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
   final _unameCtrl = TextEditingController();
   final _bioCtrl = TextEditingController();
 
+  Timer? _unameDebounce;
+  String? _unameStatus; // null | 'checking' | 'free' | 'taken' | 'invalid' | 'error'
+  String? _unameStatusText;
+
+  static final _unamePattern = RegExp(r'^[A-Za-z0-9_]{3,32}$');
+
   bool get _isMe => widget.username == widget.myUsername;
 
   @override
@@ -51,6 +57,7 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
 
   @override
   void dispose() {
+    _unameDebounce?.cancel();
     _sub?.cancel();
     _fnameCtrl.dispose();
     _lnameCtrl.dispose();
@@ -65,6 +72,30 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
       final parsed = Protocol.parsePacket(data);
       if (parsed.type == Protocol.MSG_TYPE_SYSTEM) {
         final text = Protocol.readString(parsed.payload, 0);
+
+        if (text.startsWith('checkusername|')) {
+          final parts = text.split('|');
+          final verdict = parts.length > 1 ? parts[1].trim() : '';
+          if (!mounted) return;
+          setState(() {
+            switch (verdict) {
+              case 'free':
+                _unameStatus = 'free';
+                _unameStatusText = 'Username свободен';
+              case 'taken':
+                _unameStatus = 'taken';
+                _unameStatusText = 'Username уже занят';
+              case 'invalid':
+                _unameStatus = 'invalid';
+                _unameStatusText =
+                    parts.length > 2 ? parts[2] : 'Некорректный username';
+              default:
+                _unameStatus = 'error';
+                _unameStatusText = 'Не удалось проверить';
+            }
+          });
+          return;
+        }
 
         if (text.startsWith('[Система] Пользователь ') && text.endsWith(' добавлен в контакты')) {
           setState(() => _isContact = true);
@@ -122,11 +153,52 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
     } catch (_) {}
   }
 
-  void _saveProfile() {
+  /// Отправляет /checkusername только когда ник реально меняется.
+  void _scheduleUsernameCheck(String value) {
+    _unameDebounce?.cancel();
+
+    final candidate = value.trim().replaceAll('@', '');
+    final current = (_fetchedUsername ?? '').trim();
+
+    if (candidate == current) {
+      setState(() {
+        _unameStatus = null;
+        _unameStatusText = null;
+      });
+      return;
+    }
+
+    if (candidate.isEmpty) {
+      setState(() {
+        _unameStatus = null;
+        _unameStatusText = null;
+      });
+      return;
+    }
+
+    if (!_unamePattern.hasMatch(candidate)) {
+      setState(() {
+        _unameStatus = 'invalid';
+        _unameStatusText = '3–32 символа, только латиница, цифры и _';
+      });
+      return;
+    }
+
+    setState(() {
+      _unameStatus = 'checking';
+      _unameStatusText = 'Проверяю...';
+    });
+
+    _unameDebounce = Timer(const Duration(seconds: 3), () {
+      widget.wsService.sendCommand('/checkusername $candidate');
+    });
+  }
+
+  Future<void> _saveProfile() async {
     final fname = _fnameCtrl.text.trim();
     final lname = _lnameCtrl.text.trim();
     final dname = _dnameCtrl.text.trim();
-    final uname = _unameCtrl.text.trim();
+    final uname = _unameCtrl.text.trim().replaceAll('@', '');
     final bio = _bioCtrl.text.trim();
 
     if (uname.isEmpty) {
@@ -134,6 +206,29 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
         const SnackBar(content: Text('Username не может быть пустым')),
       );
       return;
+    }
+
+    if (uname != (_fetchedUsername ?? '').trim()) {
+      if (!_unamePattern.hasMatch(uname)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Username: 3–32 символа, только латиница, цифры и _'),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
+      if (_unameStatus != 'free') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(_unameStatus == 'checking'
+                ? 'Дождитесь окончания проверки username'
+                : 'Username недоступен — проверка не пройдена'),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
     }
 
     final cmd = '/update_profile $fname|$lname|$dname|$uname|$bio';
@@ -227,11 +322,19 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
               const SizedBox(height: 16),
               TextField(
                 controller: _unameCtrl,
-                decoration: const InputDecoration(
+                onChanged: _scheduleUsernameCheck,
+                decoration: InputDecoration(
                   labelText: 'Username',
                   prefixText: '@',
-                  border: OutlineInputBorder(),
-                  helperText: 'Уникальный ник',
+                  border: const OutlineInputBorder(),
+                  helperText: _unameStatusText ?? 'Уникальный ник',
+                  helperStyle: TextStyle(
+                    color: switch (_unameStatus) {
+                      'taken' || 'invalid' || 'error' => Colors.red,
+                      'free' => Colors.green,
+                      _ => null,
+                    },
+                  ),
                 ),
               ),
               const SizedBox(height: 16),

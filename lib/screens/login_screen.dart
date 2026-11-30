@@ -791,6 +791,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   obscureText: true,
                   autofillHints: const [AutofillHints.newPassword],
                 ),
+              ] else ...[
                 const SizedBox(height: 16),
                 TextField(
                   controller: _passwordController,

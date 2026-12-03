@@ -4,7 +4,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:hive_flutter/hive_flutter.dart';
-import 'package:flutter_quill/flutter_quill.dart' as quill;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vartchat/screens/splash_screen.dart';
 import 'screens/login_screen.dart';
@@ -156,7 +155,6 @@ class MyApp extends StatelessWidget {
       ),
       localizationsDelegates: const [
         ...GlobalMaterialLocalizations.delegates,
-        quill.FlutterQuillLocalizations.delegate,
       ],
       supportedLocales: const [
         Locale('ru'),

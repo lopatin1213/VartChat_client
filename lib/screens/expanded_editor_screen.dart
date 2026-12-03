@@ -1,7 +1,7 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_quill/flutter_quill.dart' as quill;
-import 'package:quill_delta_markdown/quill_delta_markdown.dart';
 
 class ExpandedEditorScreen extends StatefulWidget {
   final TextEditingController controller;
@@ -18,84 +18,187 @@ class ExpandedEditorScreen extends StatefulWidget {
 }
 
 class _ExpandedEditorScreenState extends State<ExpandedEditorScreen> {
-  late quill.QuillController _quillController;
   final FocusNode _focusNode = FocusNode();
 
-  static final MarkdownExporter _exporter = MarkdownExporter();
-  static final MarkdownImporter _importer = MarkdownImporter();
+  static const int _maxSize = 64 * 1024;
 
   @override
   void initState() {
     super.initState();
-    // Начальный markdown берём из переданного контроллера основного поля ввода.
-    final markdown = widget.controller.text;
-    // Если текст пуст, importSync вернёт пустую Delta, а Document обнулять нельзя.
-    // Создаём документ только если есть содержимое, иначе — пустой документ с новой строкой.
-    late quill.Document document;
-    if (markdown.trim().isEmpty) {
-      document = quill.Document();
-    } else {
-      final delta = _importer.importSync(markdown);
-      document = quill.Document.fromDelta(delta);
-    }
-    _quillController = quill.QuillController(
-      document: document,
-      selection: const TextSelection.collapsed(offset: 0),
-    );
-    _quillController.addListener(_onQuillChanged);
+    widget.controller.addListener(_onTextChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       _focusNode.requestFocus();
+      widget.controller.selection = TextSelection.collapsed(
+        offset: widget.controller.text.length,
+      );
     });
   }
 
-  void _onQuillChanged() {
-    // Не пересобираем тулбар на каждую правку — это может ломать GlobalKey-элементы
-    // внутри QuillSimpleToolbar (ошибка '_elements.contains(element)'). Счётчик размера
-    // обновляем только при изменении "размерной" метрики.
-    final newLen = _quillController.document.toPlainText().length;
-    if (newLen != _lastDocLen) {
-      _lastDocLen = newLen;
-      if (mounted) setState(() {});
-    }
-  }
-
-  int _lastDocLen = 0;
-
-  /// Конвертируем текущий Delta-документ обратно в Markdown.
-  String _toMarkdown() {
-    final delta = _quillController.document.toDelta();
-    return _exporter.exportSync(delta);
-  }
-
-  /// Сохраняем результат в исходный контроллер основного поля и закрываем
-  /// без отправки (кнопка «Назад»).
-  void _closeAndSave() {
-    widget.controller.text = _toMarkdown();
-    Navigator.pop(context);
-  }
-
-  /// Конвертируем в Markdown, отправляем и закрываем.
-  void _send() {
-    final markdown = _toMarkdown();
-    widget.onSendMessage(markdown);
-    widget.controller.clear();
-    Navigator.pop(context);
+  void _onTextChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
-    _quillController.removeListener(_onQuillChanged);
-    _quillController.dispose();
+    widget.controller.removeListener(_onTextChanged);
     _focusNode.dispose();
     super.dispose();
   }
 
+  void _wrapSelection(
+    String prefix,
+    String suffix, {
+    String placeholder = 'текст',
+  }) {
+    final text = widget.controller.text;
+    final sel = widget.controller.selection;
+    if (!sel.isValid) {
+      final insert = '$prefix$placeholder$suffix';
+      widget.controller.text = text + insert;
+      widget.controller.selection = TextSelection.collapsed(
+        offset: text.length + prefix.length + placeholder.length,
+      );
+      return;
+    }
+    final selected = sel.textInside(text);
+    final before = text.substring(0, sel.start);
+    final after = text.substring(sel.end);
+    final insert =
+        selected.isEmpty ? '$prefix$placeholder$suffix' : '$prefix$selected$suffix';
+    widget.controller.text = before + insert + after;
+    final newOffset = selected.isEmpty
+        ? before.length + prefix.length + placeholder.length
+        : before.length + insert.length;
+    widget.controller.selection = TextSelection.collapsed(offset: newOffset);
+  }
+
+  void _insertLink() {
+    final text = widget.controller.text;
+    final sel = widget.controller.selection;
+    final selected = sel.isValid ? sel.textInside(text) : '';
+    final label = selected.isEmpty ? 'текст' : selected;
+    final insert = '[$label](https://)';
+    if (sel.isValid) {
+      final before = text.substring(0, sel.start);
+      final after = text.substring(sel.end);
+      widget.controller.text = before + insert + after;
+      widget.controller.selection = TextSelection.collapsed(
+        offset: before.length + insert.length,
+      );
+    } else {
+      widget.controller.text = text + insert;
+      widget.controller.selection = TextSelection.collapsed(
+        offset: text.length + insert.length,
+      );
+    }
+  }
+
+  /// Ставит префикс в начало текущей строки (заголовки, списки, цитата).
+  void _prefixLine(String prefix) {
+    final text = widget.controller.text;
+    final sel = widget.controller.selection;
+    final offset = sel.isValid ? sel.start : text.length;
+    final lineStart = text.lastIndexOf('\n', offset - 1) + 1;
+    final before = text.substring(0, lineStart);
+    final after = text.substring(lineStart);
+    widget.controller.text = '$before$prefix$after';
+    widget.controller.selection = TextSelection.collapsed(
+      offset: offset + prefix.length,
+    );
+  }
+
+  void _closeAndSave() {
+    Navigator.pop(context);
+  }
+
+  void _send() {
+    final text = widget.controller.text;
+    if (text.trim().isEmpty) return;
+    widget.onSendMessage(text);
+    widget.controller.clear();
+    Navigator.pop(context);
+  }
+
+  Widget _toolButton({
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback onPressed,
+  }) {
+    return IconButton(
+      icon: Icon(icon, size: 20),
+      tooltip: tooltip,
+      onPressed: onPressed,
+      visualDensity: VisualDensity.compact,
+    );
+  }
+
+  Widget _buildMarkdownToolbar() {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          _toolButton(
+            icon: Icons.format_bold,
+            tooltip: 'Жирный',
+            onPressed: () => _wrapSelection('**', '**', placeholder: 'жирный'),
+          ),
+          _toolButton(
+            icon: Icons.format_italic,
+            tooltip: 'Курсив',
+            onPressed: () => _wrapSelection('*', '*', placeholder: 'курсив'),
+          ),
+          _toolButton(
+            icon: Icons.format_strikethrough,
+            tooltip: 'Зачёркнутый',
+            onPressed: () => _wrapSelection('~~', '~~', placeholder: 'зачёркнутый'),
+          ),
+          _toolButton(
+            icon: Icons.code,
+            tooltip: 'Код',
+            onPressed: () => _wrapSelection('`', '`', placeholder: 'код'),
+          ),
+          _toolButton(
+            icon: Icons.data_object,
+            tooltip: 'Блок кода',
+            onPressed: () => _wrapSelection('\n```\n', '\n```\n', placeholder: 'код'),
+          ),
+          const VerticalDivider(width: 12),
+          _toolButton(
+            icon: Icons.title,
+            tooltip: 'Заголовок',
+            onPressed: () => _prefixLine('# '),
+          ),
+          _toolButton(
+            icon: Icons.format_quote,
+            tooltip: 'Цитата',
+            onPressed: () => _prefixLine('> '),
+          ),
+          _toolButton(
+            icon: Icons.format_list_bulleted,
+            tooltip: 'Список',
+            onPressed: () => _prefixLine('- '),
+          ),
+          _toolButton(
+            icon: Icons.format_list_numbered,
+            tooltip: 'Нумерованный список',
+            onPressed: () => _prefixLine('1. '),
+          ),
+          _toolButton(
+            icon: Icons.link,
+            tooltip: 'Ссылка',
+            onPressed: _insertLink,
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final text = _quillController.document.toPlainText();
-    final byteSize = text.codeUnits.length;
-    const maxSize = 64 * 1024;
-    final isOverLimit = byteSize > maxSize;
+    final text = widget.controller.text;
+    final byteSize = utf8.encode(text).length;
+    final isOverLimit = byteSize > _maxSize;
     final sizeStr = (byteSize / 1024).toStringAsFixed(1);
 
     return Scaffold(
@@ -109,28 +212,24 @@ class _ExpandedEditorScreenState extends State<ExpandedEditorScreen> {
       body: SafeArea(
         child: Column(
           children: [
-            quill.QuillSimpleToolbar(
-              controller: _quillController,
-              config: const quill.QuillSimpleToolbarConfig(
-                multiRowsDisplay: true,
-                showFontFamily: false,
-                showFontSize: false,
-                showColorButton: false,
-                showBackgroundColorButton: false,
-                showHeaderStyle: false,
-                showAlignmentButtons: false,
-                showClearFormat: true,
-                showListCheck: false,
-              ),
-            ),
+            _buildMarkdownToolbar(),
             const Divider(height: 1),
             Expanded(
-              child: quill.QuillEditor.basic(
-                controller: _quillController,
-                focusNode: _focusNode,
-                config: const quill.QuillEditorConfig(
-                  padding: EdgeInsets.all(16),
-                  placeholder: 'Введите текст...',
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: TextField(
+                  controller: widget.controller,
+                  focusNode: _focusNode,
+                  maxLines: null,
+                  expands: true,
+                  textAlignVertical: TextAlignVertical.top,
+                  keyboardType: TextInputType.multiline,
+                  textInputAction: TextInputAction.newline,
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 15),
+                  decoration: const InputDecoration(
+                    hintText: 'Введите текст в Markdown...',
+                    border: InputBorder.none,
+                  ),
                 ),
               ),
             ),
@@ -150,7 +249,7 @@ class _ExpandedEditorScreenState extends State<ExpandedEditorScreen> {
                   ),
                   const Spacer(),
                   ElevatedButton.icon(
-                    onPressed: isOverLimit ? null : _send,
+                    onPressed: isOverLimit || text.trim().isEmpty ? null : _send,
                     icon: const Icon(Icons.send, size: 18),
                     label: const Text('Отправить'),
                   ),

@@ -14,7 +14,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -23,7 +23,7 @@ jobs:
           cache: true
 
       - name: Cache pub packages
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             C:\Users\runneradmin\AppData\Local\Pub\Cache
@@ -32,7 +32,7 @@ jobs:
             pub-${{ runner.os }}-
 
       - name: Cache Windows CMake build
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             build\windows
@@ -66,13 +66,13 @@ jobs:
           "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" /DNeedBuild=0 /DMyAppVersion=${{ steps.version.outputs.name }} /DOutputDir="%GITHUB_WORKSPACE%\output" compile-vart.iss
 
       - name: Upload installer artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: vartchat-windows-installer
           path: output/*.exe
 
       - name: Upload to Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: win-installer-${{ github.run_number }}
           name: VartChat Windows installer #${{ github.run_number }}

@@ -3,49 +3,70 @@
 ; Non-commercial use only
 
 #define MyAppName "VartChat"
-#define MyAppVersion "2.4.3"
 #define MyAppPublisher "VartRusData"
 #define MyAppURL "https://vartrusdata.alwaysdata.net"
 #define MyAppExeName "vartchat.exe"
 
-#define NeedBuild 0
-#define FlutterProjectDir "C:\Users\builder\AndroidStudioProjects\vartchat"
+; Каталог проекта Flutter. По умолчанию — папка, где лежит этот .iss,
+; чтобы скрипт работал и локально, и в CI. Можно переопределить: /DProjectDir=...
+#ifndef ProjectDir
+  #define ProjectDir SourcePath
+#endif
+
+; Версия приложения. Берётся из pubspec.yaml (строка "version: X.Y.Z+N").
+; Можно переопределить: /DMyAppVersion=1.2.3
+#ifndef MyAppVersion
+  #define PubspecFile ProjectDir + "\pubspec.yaml"
+  #if !FileExists(PubspecFile)
+    #error "Не найден pubspec.yaml по пути: " + PubspecFile
+  #endif
+  #define PubspecLine Trim(ReadFileLine(PubspecFile, 19))
+  #if Copy(PubspecLine, 1, 8) == "version:"
+    #define VersionRaw Trim(Copy(PubspecLine, 9, Len(PubspecLine) - 8))
+    #if Pos("+", VersionRaw) > 0
+      #define MyAppVersion Copy(VersionRaw, 1, Pos("+", VersionRaw) - 1)
+    #else
+      #define MyAppVersion VersionRaw
+    #endif
+  #else
+    #error "Не удалось прочитать версию из pubspec.yaml (ожидалась строка 'version: ...')"
+  #endif
+#endif
+
+; 1 — скрипт сам собирает Flutter (локальная сборка без отдельного build).
+; В CI ставьте 0: сборку делает workflow.
+#ifndef NeedBuild
+  #define NeedBuild 0
+#endif
 
 [Preprocessor]
-; Если NeedBuild == 1, запускаем сборку Flutter
 #if NeedBuild == 1
-  #if Exec('cmd.exe', '/c flutter build windows --release', FlutterProjectDir) != 0
+  #if Exec('cmd.exe', '/c flutter build windows --release', ProjectDir) != 0
     #error "Сборка Flutter провалилась! Установщик не будет создан."
   #endif
 #endif
+
 [Setup]
 ; NOTE: The value of AppId uniquely identifies this application. Do not use the same AppId value in installers for other applications.
-; (To generate a new GUID, click Tools | Generate GUID inside the IDE.)
 AppId={{DC5CB566-3B36-4A79-A9FD-4F06020D8A46}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
-;AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
 DefaultDirName={autopf}\{#MyAppName}
 UninstallDisplayIcon={app}\{#MyAppExeName}
-; "ArchitecturesAllowed=x64compatible" specifies that Setup cannot run
-; on anything but x64 and Windows 11 on Arm.
 ArchitecturesAllowed=x64compatible
-; "ArchitecturesInstallIn64BitMode=x64compatible" requests that the
-; install be done in "64-bit mode" on x64 or Windows 11 on Arm,
-; meaning it should use the native 64-bit Program Files directory and
-; the 64-bit view of the registry.
 ArchitecturesInstallIn64BitMode=x64compatible
-; Uncomment the following line to use a 64-bit installer.
-;SetupArchitecture=x64
 DisableProgramGroupPage=yes
-; Remove the following line to run in administrative install mode (install for all users).
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-OutputDir=C:\Users\builder\AndroidStudioProjects\vartchat\output
+; Выходной каталог: по умолчанию <проект>\output, в CI переопределяется /DOutputDir=...
+#ifndef OutputDir
+  #define OutputDir ProjectDir + "\output"
+#endif
+OutputDir={#OutputDir}
 OutputBaseFilename=vartchat-{#MyAppVersion}
 SolidCompression=yes
 WizardStyle=modern dynamic windows11
@@ -58,20 +79,8 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "C:\Users\builder\AndroidStudioProjects\vartchat\build\windows\x64\runner\Release\awesome_notifications_plugin.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "C:\Users\builder\AndroidStudioProjects\vartchat\build\windows\x64\runner\Release\dartjni.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "C:\Users\builder\AndroidStudioProjects\vartchat\build\windows\x64\runner\Release\emoji_picker_flutter_plugin.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "C:\Users\builder\AndroidStudioProjects\vartchat\build\windows\x64\runner\Release\firebase_core_plugin.lib"; DestDir: "{app}"; Flags: ignoreversion
-Source: "C:\Users\builder\AndroidStudioProjects\vartchat\build\windows\x64\runner\Release\flutter_secure_storage_windows_plugin.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "C:\Users\builder\AndroidStudioProjects\vartchat\build\windows\x64\runner\Release\flutter_windows.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "C:\Users\builder\AndroidStudioProjects\vartchat\build\windows\x64\runner\Release\permission_handler_windows_plugin.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "C:\Users\builder\AndroidStudioProjects\vartchat\build\windows\x64\runner\Release\share_plus_plugin.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "C:\Users\builder\AndroidStudioProjects\vartchat\build\windows\x64\runner\Release\url_launcher_windows_plugin.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "C:\Users\builder\AndroidStudioProjects\vartchat\build\windows\x64\runner\Release\vartchat.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "C:\Users\builder\AndroidStudioProjects\vartchat\build\windows\x64\runner\Release\vartchat.exp"; DestDir: "{app}"; Flags: ignoreversion
-Source: "C:\Users\builder\AndroidStudioProjects\vartchat\build\windows\x64\runner\Release\vartchat.lib"; DestDir: "{app}"; Flags: ignoreversion
-Source: "C:\Users\builder\AndroidStudioProjects\vartchat\build\windows\x64\runner\Release\data\*"; DestDir: "{app}\data"; Flags: ignoreversion recursesubdirs createallsubdirs
-
+; Кладём весь бандл целиком: новые плагины подхватываются без правки скрипта.
+Source: "{#ProjectDir}\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
@@ -79,4 +88,3 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
-

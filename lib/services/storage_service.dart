@@ -1,6 +1,5 @@
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
+import 'token_storage_backend.dart';
 
 class StorageService {
   static const String _keyServer = 'server';
@@ -9,38 +8,16 @@ class StorageService {
   static const String _keyToken = 'token';
   static const String _keyLastContactsSync = 'last_contacts_sync';
 
-  static const _secureStorage = FlutterSecureStorage();
-
-  /// На Linux flutter_secure_storage требует libsecret и работающий
-  /// D-Bus/Secret Service, которых нельзя гарантировать внутри приложения,
-  /// поэтому там храним те же значения обычным SharedPreferences.
-  static bool get _useSecureStorage =>
-      defaultTargetPlatform != TargetPlatform.linux;
-
   static Future<void> _writeValue(String key, String value) async {
-    if (_useSecureStorage) {
-      await _secureStorage.write(key: key, value: value);
-      return;
-    }
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(key, value);
+    await TokenStorageBackend.write(key, value);
   }
 
   static Future<String?> _readValue(String key) async {
-    if (_useSecureStorage) {
-      return _secureStorage.read(key: key);
-    }
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(key);
+    return TokenStorageBackend.read(key);
   }
 
   static Future<void> _deleteValue(String key) async {
-    if (_useSecureStorage) {
-      await _secureStorage.delete(key: key);
-      return;
-    }
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(key);
+    await TokenStorageBackend.delete(key);
   }
 
   static Future<void> saveServer(String server) async {

@@ -31,13 +31,9 @@
 #ifndef NeedBuild
   #define NeedBuild 0
 #endif
-#define NeedBuildValue 0
-#if Zero(NeedBuild) == 0
-  #define NeedBuildValue 1
-#endif
-
+; ISPP не имеет функций Zero/StrToInt: сравниваем строку с числом в кавычках.
 [Preprocessor]
-#if NeedBuildValue == 1
+#if NeedBuild != "0"
   #if Exec('cmd.exe', '/c flutter build windows --release', ProjectDir) != 0
     #error "Сборка Flutter провалилась! Установщик не будет создан."
   #endif

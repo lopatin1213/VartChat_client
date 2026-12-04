@@ -26,12 +26,18 @@
 
 ; 1 — скрипт сам собирает Flutter (локальная сборка без отдельного build).
 ; В CI ставьте 0: сборку делает workflow.
+; Флаг приводим к целому: из /D он приходит строкой, поэтому сравнивать
+; его с числом напрямую нельзя ("Operator not applicable to this operand type").
 #ifndef NeedBuild
   #define NeedBuild 0
 #endif
+#define NeedBuildValue 0
+#if Zero(NeedBuild) == 0
+  #define NeedBuildValue 1
+#endif
 
 [Preprocessor]
-#if NeedBuild == 1
+#if NeedBuildValue == 1
   #if Exec('cmd.exe', '/c flutter build windows --release', ProjectDir) != 0
     #error "Сборка Flutter провалилась! Установщик не будет создан."
   #endif

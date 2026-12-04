@@ -94,6 +94,68 @@ class _ExpandedEditorScreenState extends State<ExpandedEditorScreen> {
     }
   }
 
+  /// Спрашивает число колонок и вставляет заготовку Markdown-таблицы.
+  void _showInsertTableDialog() {
+    final countCtrl = TextEditingController(text: '2');
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Количество колонок'),
+        content: TextField(
+          controller: countCtrl,
+          keyboardType: TextInputType.number,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: 'Например: 3'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Отмена'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              final count = int.tryParse(countCtrl.text);
+              if (count != null && count > 0 && count <= 10) {
+                Navigator.pop(ctx);
+                _insertTable(count);
+              } else {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Введите число от 1 до 10')),
+                );
+              }
+            },
+            child: const Text('Вставить'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _insertTable(int columns) {
+    final headers = List.generate(columns, (i) => 'Заголовок ${i + 1}');
+    final separators = List.generate(columns, (i) => '---');
+    final cells = List.generate(columns, (i) => 'Текст');
+
+    final headerRow = '| ${headers.join(' | ')} |';
+    final separatorRow = '| ${separators.join(' | ')} |';
+    final cellRow = '| ${cells.join(' | ')} |';
+
+    final table = '\n$headerRow\n$separatorRow\n$cellRow\n';
+
+    final text = widget.controller.text;
+    final sel = widget.controller.selection;
+    if (sel.isValid) {
+      final before = text.substring(0, sel.start);
+      final after = text.substring(sel.end);
+      widget.controller.text = before + table + after;
+      widget.controller.selection =
+          TextSelection.collapsed(offset: before.length + table.length);
+    } else {
+      widget.controller.text = text + table;
+      widget.controller.selection =
+          TextSelection.collapsed(offset: widget.controller.text.length);
+    }
+  }
   /// Ставит префикс в начало текущей строки (заголовки, списки, цитата).
   void _prefixLine(String prefix) {
     final text = widget.controller.text;
@@ -188,6 +250,11 @@ class _ExpandedEditorScreenState extends State<ExpandedEditorScreen> {
             icon: Icons.link,
             tooltip: 'Ссылка',
             onPressed: _insertLink,
+          ),
+          _toolButton(
+            icon: Icons.table_chart,
+            tooltip: 'Таблица',
+            onPressed: _showInsertTableDialog,
           ),
         ],
       ),

@@ -13,24 +13,15 @@
   #define ProjectDir SourcePath
 #endif
 
-; Версия приложения. Берётся из pubspec.yaml (строка "version: X.Y.Z+N").
-; Можно переопределить: /DMyAppVersion=1.2.3
+; Версия приложения.
+; В CI передаётся явно: /DMyAppVersion=1.2.3 (workflow читает её из pubspec.yaml).
+; Если не передана — берём версию из уже собранного vartchat.exe.
 #ifndef MyAppVersion
-  #define PubspecFile ProjectDir + "\pubspec.yaml"
-  #if !FileExists(PubspecFile)
-    #error "Не найден pubspec.yaml по пути: " + PubspecFile
+  #define AppExeFile ProjectDir + "\build\windows\x64\runner\Release\" + MyAppExeName
+  #if !FileExists(AppExeFile)
+    #error "Не передана MyAppVersion и не найден собранный " + AppExeFile
   #endif
-  #define PubspecLine Trim(ReadFileLine(PubspecFile, 19))
-  #if Copy(PubspecLine, 1, 8) == "version:"
-    #define VersionRaw Trim(Copy(PubspecLine, 9, Len(PubspecLine) - 8))
-    #if Pos("+", VersionRaw) > 0
-      #define MyAppVersion Copy(VersionRaw, 1, Pos("+", VersionRaw) - 1)
-    #else
-      #define MyAppVersion VersionRaw
-    #endif
-  #else
-    #error "Не удалось прочитать версию из pubspec.yaml (ожидалась строка 'version: ...')"
-  #endif
+  #define MyAppVersion GetVersionNumbersString(AppExeFile)
 #endif
 
 ; 1 — скрипт сам собирает Flutter (локальная сборка без отдельного build).

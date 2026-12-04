@@ -28,13 +28,24 @@ jobs:
       - name: Build Windows
         run: flutter build windows --release
 
+      - name: Read app version
+        id: version
+        shell: pwsh
+        run: |
+          $line = Select-String -Path pubspec.yaml -Pattern '^version:\s*(.+)$' | Select-Object -First 1
+          if (-not $line) { throw "Не удалось прочитать version из pubspec.yaml" }
+          $ver = $line.Matches[0].Groups[1].Value.Trim()
+          if ($ver.Contains('+')) { $ver = $ver.Split('+')[0] }
+          "name=$ver" >> $env:GITHUB_OUTPUT
+          Write-Host "Версия приложения: $ver"
+
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
 
       - name: Build installer
         shell: cmd
         run: |
-          "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" /DNeedBuild=0 /DOutputDir="%GITHUB_WORKSPACE%\output" compile-vart.iss
+          "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" /DNeedBuild=0 /DMyAppVersion=${{ steps.version.outputs.name }} /DOutputDir="%GITHUB_WORKSPACE%\output" compile-vart.iss
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4

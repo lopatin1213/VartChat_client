@@ -1,6 +1,10 @@
 import 'package:awesome_notifications/awesome_notifications.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+import 'package:hive/hive.dart';
+import 'package:hive_flutter/hive_flutter.dart';
+import 'database_service.dart';
+import '../models/message.dart';
 import 'background_sender.dart';
 
 @pragma('vm:entry-point')
@@ -62,6 +66,7 @@ class NotificationService {
 
     if (kind == 'delete') {
       await AwesomeNotifications().cancel(msgId);
+      await _deleteMessageFromDb(msgId);
       debugPrint('>>> [BG] Уведомление $msgId удалено по команде с сервера.');
       return;
     }
@@ -190,5 +195,27 @@ class NotificationService {
       }
     }
     await AwesomeNotifications().cancel(msgId);
+  }
+
+  /// Удаляет сообщение из локальной Hive-базы по команде сервера.
+  ///
+  /// Вызывается и из фонового изолята, где Hive ещё не инициализирован,
+  /// поэтому открытие бокса выполняется здесь же.
+  static Future<void> _deleteMessageFromDb(int msgId) async {
+    try {
+      if (!Hive.isBoxOpen(DatabaseService.messagesBoxName)) {
+        await Hive.initFlutter();
+        try {
+          Hive.registerAdapter(ChatMessageAdapter());
+        } catch (_) {
+          // Адаптер уже зарегистрирован в этом изоляте.
+        }
+        await Hive.openBox<ChatMessage>(DatabaseService.messagesBoxName);
+      }
+      await DatabaseService.deleteMessage(msgId);
+      debugPrint('>>> [BG] Сообщение $msgId удалено из локальной базы.');
+    } catch (e) {
+      debugPrint('>>> [BG] Не удалось удалить сообщение $msgId из базы: $e');
+    }
   }
 }

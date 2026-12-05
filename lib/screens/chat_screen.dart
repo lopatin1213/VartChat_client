@@ -1076,13 +1076,39 @@ class ChatScreenState extends State<ChatScreen> {
     if (msgId != 0) {
       items.add(
         const PopupMenuItem<String>(
+          value: 'pin',
+          height: 44,
+          child: Row(
+            children: [
+              Icon(Icons.push_pin, size: 20),
+              SizedBox(width: 12),
+              Text('Закрепить'),
+            ],
+          ),
+        ),
+      );
+      items.add(
+        const PopupMenuItem<String>(
+          value: 'unpin',
+          height: 44,
+          child: Row(
+            children: [
+              Icon(Icons.push_pin_outlined, size: 20),
+              SizedBox(width: 12),
+              Text('Открепить'),
+            ],
+          ),
+        ),
+      );
+      items.add(
+        const PopupMenuItem<String>(
           value: 'report',
           height: 44,
           child: Row(
             children: [
               Icon(Icons.report_problem, size: 20, color: Colors.orange),
               SizedBox(width: 12),
-              Text('Пожаловаться', style: TextStyle(color: Colors.orange)),
+              Text('РџРѕР¶Р°Р»РѕРІР°С‚СЊСЃСЏ', style: TextStyle(color: Colors.orange)),
             ],
           ),
         ),
@@ -1108,7 +1134,35 @@ class ChatScreenState extends State<ChatScreen> {
       widget.onHideForMe?.call(msgId);
     } else if (result == 'report') {
       _showReportDialog(msgId);
+    } else if (result == 'pin') {
+      _pinMessage(msgId, pin: true);
+    } else if (result == 'unpin') {
+      _pinMessage(msgId, pin: false);
     }
+  }
+
+  void _pinMessage(int msgId, {required bool pin}) {
+    final String kind;
+    final String chat;
+    if (widget.chatName.startsWith('#')) {
+      kind = 'g';
+      chat = widget.chatName;
+    } else if (widget.chatName.startsWith('&')) {
+      kind = 'c';
+      chat = widget.chatName;
+    } else {
+      kind = 'p';
+      chat = widget.chatName;
+    }
+    final cmd = pin
+        ? '/pin $kind $chat $msgId'
+        : '/unpin $kind $chat $msgId';
+    widget.wsService.sendCommand(cmd);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(pin ? 'Сообщение закреплено' : 'Сообщение откреплено'),
+      ),
+    );
   }
 
   void _showCustomEmojiPicker(int msgId, RelativeRect position) {

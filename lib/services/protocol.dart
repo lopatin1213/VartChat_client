@@ -3,7 +3,7 @@ import 'dart:convert';
 
 class Protocol {
   static const int MIN_PROTO_VERSION = 3;
-  static const int CURRENT_PROTO_VERSION = 5;
+  static const int CURRENT_PROTO_VERSION = 6;
 
   static const int HANDSHAKE_OK = 0x00;
   static const int HANDSHAKE_REJECT = 0xFF;

@@ -1306,6 +1306,40 @@ class _ChatListScreenState extends State<ChatListScreen>
 
   void _deleteMessage(String chatKey, int msgId) {
     if (msgId == 0) return;
+
+    // Удаляем локально сразу: сервер подтвердит рассылкой, но на этом
+    // устройстве сообщение не должно оставаться видимым.
+    setState(() {
+      for (final entry in _messages.entries) {
+        entry.value.removeWhere((m) => m.id == msgId);
+      }
+      for (final entry in _messages.entries) {
+        final list = entry.value;
+        for (var i = 0; i < list.length; i++) {
+          final m = list[i];
+          if (m.replyToId == msgId) {
+            list[i] = (
+              id: m.id,
+              clientMsgId: m.clientMsgId,
+              sender: m.sender,
+              text: m.text,
+              isMe: m.isMe,
+              timestamp: m.timestamp,
+              replyToId: 0,
+              readMe: m.readMe,
+              readAny: m.readAny,
+              views: m.views,
+              edited: m.edited,
+              reactionsJson: m.reactionsJson,
+            );
+          }
+        }
+      }
+      _replyToMsgId.removeWhere((_, id) => id == msgId);
+    });
+    _replyCache.remove(msgId);
+    DatabaseService.deleteMessage(msgId);
+
     try {
       widget.wsService.sendDeleteMessage(msgId, _kindForChat(chatKey), type: 0);
     } catch (e) {

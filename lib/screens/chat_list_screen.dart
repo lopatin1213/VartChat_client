@@ -18,6 +18,7 @@ import '../models/message.dart';
 import 'chat_screen.dart';
 import 'login_screen.dart';
 import 'settings_screen.dart';
+import 'message_search_screen.dart';
 
 enum ViewMode { chats, contacts, groups, channels }
 
@@ -2362,6 +2363,24 @@ class _ChatListScreenState extends State<ChatListScreen>
       key: const ValueKey('__list__'),
       appBar: AppBar(
         title: Text('VartChat — ${widget.username}'),
+        actions: [
+          IconButton(
+            tooltip: 'Поиск по сообщениям',
+            icon: const Icon(Icons.search),
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => MessageSearchScreen(
+                    messages: _messages,
+                    onRemoteSearch: (q) =>
+                        widget.wsService.sendCommand('/search $q'),
+                  ),
+                ),
+              );
+            },
+          ),
+        ],
         bottom: isWide
             ? null
             : PreferredSize(

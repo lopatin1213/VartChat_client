@@ -1,4 +1,10 @@
+import 'dart:async';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
+
+import '../models/group_state.dart';
+import '../services/protocol.dart';
 import '../services/websocket_service.dart';
 
 class GroupAdminScreen extends StatefulWidget {
@@ -18,179 +24,311 @@ class GroupAdminScreen extends StatefulWidget {
 }
 
 class _GroupAdminScreenState extends State<GroupAdminScreen> {
-  final _subjectController = TextEditingController();
-  final _permissionController = TextEditingController(text: 'pin');
+  late String _group;
+  GroupState? _state;
+  StreamSubscription<Uint8List>? _sub;
+  bool _loading = true;
+  String? _error;
 
-  static const _permissions = <String, String>{
-    'pin': 'Закреплять сообщения',
-    'write_message': 'Писать сообщения',
-    'profile': 'Менять профиль группы',
-    'delete': 'Удалять сообщения',
-    'promote': 'Управлять админами',
-  };
+  @override
+  void initState() {
+    super.initState();
+    _group = widget.group.replaceFirst(RegExp(r'^[#&]'), '');
+    _sub = widget.wsService.onMessage.listen(_onPacket);
+    _requestState();
+  }
 
   @override
   void dispose() {
-    _subjectController.dispose();
-    _permissionController.dispose();
+    _sub?.cancel();
     super.dispose();
   }
 
-  String get _groupTag =>
-      widget.group.startsWith('#') ? widget.group : '#${widget.group}';
-
-  Future<void> _run(String command, String successText) async {
-    await widget.wsService.sendCommand(command);
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(successText)),
-    );
+  void _onPacket(Uint8List data) {
+    try {
+      final parsed = Protocol.parsePacket(data);
+      if (parsed.type != Protocol.MSG_TYPE_GROUP_STATE) return;
+      final incoming = GroupState.parse(parsed.payload);
+      if (incoming.group.toLowerCase() != _group.toLowerCase()) return;
+      if (!mounted) return;
+      setState(() {
+        _state = incoming;
+        _loading = false;
+        _error = null;
+      });
+    } catch (_) {
+      // Чужой формат — не наш пакет, игнорируем.
+    }
   }
 
-  String _subject() {
-    final raw = _subjectController.text.trim();
-    if (raw.isEmpty) return '';
-    if (raw == 'user') return 'user';
-    return raw.startsWith('@') ? raw : '@$raw';
+  void _requestState() {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    widget.wsService.sendCommand('/group_state $_group');
+  }
+
+  void _switchGroup(String group) {
+    if (group.toLowerCase() == _group.toLowerCase()) return;
+    setState(() {
+      _group = group;
+      _state = null;
+    });
+    _requestState();
+  }
+
+  /// Переключает право участника. Если у него персональных прав нет,
+  /// сначала материализуем набор из роли, чтобы не потерять остальное.
+  Future<void> _toggle(GroupMemberState member, String permission,
+      bool enable) async {
+    final current = member.personal
+        ? Set<String>.from(member.permissions)
+        : Set<String>.from(
+            member.role == 'owner'
+                ? kGroupPermissions
+                : (_state?.roleUserPermissions ?? const {'write_message'}),
+          );
+
+    if (enable) {
+      current.add(permission);
+    } else {
+      current.remove(permission);
+    }
+
+    // Проводим изменения, не теряя уже включённые права.
+    final toChange = <String>[];
+    for (final p in kGroupPermissions) {
+      final want = current.contains(p);
+      if (member.personal) {
+        if (want && !member.has(p)) toChange.add('$p:on');
+        if (!want && member.has(p)) toChange.add('$p:off');
+      }
+    }
+    if (!member.personal) {
+      for (final p in kGroupPermissions) {
+        if (current.contains(p)) toChange.add('$p:on');
+      }
+    } else if (toChange.isEmpty) {
+      toChange.add('$permission:${enable ? 'on' : 'off'}');
+    }
+
+    for (final item in toChange) {
+      final parts = item.split(':');
+      await widget.wsService.sendCommand(
+        '/group_permission $_group @${member.username} ${parts[0]} ${parts[1]}',
+      );
+    }
+    if (!mounted) return;
+    // Ответ придёт пакетом состояния; на всякий случай обновим.
+    _requestState();
+  }
+
+  Future<void> _setRole(GroupMemberState member, String role) async {
+    final cmd = role == 'admin'
+        ? '/group_promote $_group @${member.username}'
+        : '/group_demote $_group @${member.username}';
+    await widget.wsService.sendCommand(cmd);
+    if (!mounted) return;
+    _requestState();
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text('Администрирование $_groupTag'),
+        title: Text('Права группы #$_group'),
         actions: [
           IconButton(
-            tooltip: 'Список ролей',
-            icon: const Icon(Icons.list_alt),
-            onPressed: () => _run(
-              '/group_roles $_groupTag',
-              'Запрошен список ролей',
+            tooltip: 'Обновить',
+            icon: const Icon(Icons.refresh),
+            onPressed: _requestState,
+          ),
+          if ((_state?.groups ?? const []).length > 1)
+            PopupMenuButton<String>(
+              tooltip: 'Сменить группу',
+              icon: const Icon(Icons.swap_horiz),
+              onSelected: _switchGroup,
+              itemBuilder: (context) {
+                final groups = _state?.groups ?? const <GroupSummary>[];
+                return groups
+                    .map(
+                      (g) => CheckedPopupMenuItem<String>(
+                        value: g.group,
+                        checked:
+                            g.group.toLowerCase() == _group.toLowerCase(),
+                        child: Text(g.title),
+                      ),
+                    )
+                    .toList();
+              },
+            ),
+        ],
+      ),
+      body: _buildBody(),
+    );
+  }
+
+  Widget _buildBody() {
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_error != null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(_error!, textAlign: TextAlign.center),
+              const SizedBox(height: 12),
+              FilledButton(onPressed: _requestState, child: const Text('Повторить')),
+            ],
+          ),
+        ),
+      );
+    }
+    final state = _state;
+    if (state == null) {
+      return const Center(child: Text('Нет данных о группе'));
+    }
+    if (state.members.isEmpty) {
+      return const Center(child: Text('В группе нет участников'));
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildLegend(state),
+        const Divider(height: 1),
+        Expanded(
+          child: ListView.builder(
+            itemCount: state.members.length,
+            itemBuilder: (context, i) => _buildMemberRow(state, state.members[i]),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildLegend(GroupState state) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      child: Row(
+        children: [
+          const Expanded(flex: 3, child: Text('Участник')),
+          Expanded(
+            flex: 2,
+            child: Text(
+              'Роль',
+              style: Theme.of(context).textTheme.labelMedium,
             ),
           ),
-          IconButton(
-            tooltip: 'Список прав',
-            icon: const Icon(Icons.policy),
-            onPressed: () => _run(
-              '/group_perms $_groupTag',
-              'Запрошен список прав',
+          Expanded(
+            flex: 4,
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: kGroupPermissions
+                  .map(
+                    (p) => Tooltip(
+                      message: p,
+                      child: Text(
+                        kGroupPermissionTitles[p] ?? p,
+                        style: Theme.of(context).textTheme.labelSmall,
+                      ),
+                    ),
+                  )
+                  .toList(),
             ),
           ),
         ],
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
+    );
+  }
+
+  Widget _buildMemberRow(GroupState state, GroupMemberState member) {
+    final canEdit = state.canManage && !member.isOwner;
+    final adminOnly = state.myRole != 'owner' && state.myRole != 'admin';
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          TextField(
-            controller: _subjectController,
-            decoration: const InputDecoration(
-              labelText: 'Кому (@username или user для всех)',
-              hintText: '@vasya',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 12),
-          DropdownButtonFormField<String>(
-            initialValue: _permissionController.text,
-            decoration: const InputDecoration(
-              labelText: 'Право',
-              border: OutlineInputBorder(),
-            ),
-            items: _permissions.entries
-                .map(
-                  (e) => DropdownMenuItem(
-                    value: e.key,
-                    child: Text('${e.value} (${e.key})'),
-                  ),
-                )
-                .toList(),
-            onChanged: (v) {
-              if (v != null) _permissionController.text = v;
-            },
-          ),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  icon: const Icon(Icons.check),
-                  label: const Text('Включить'),
-                  onPressed: () {
-                    final subject = _subject();
-                    if (subject.isEmpty) return;
-                    _run(
-                      '/group_permission $_groupTag $subject '
-                      '${_permissionController.text} on',
-                      'Выдано: ${_permissionController.text} для $subject',
-                    );
-                  },
+          Expanded(
+            flex: 3,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '@${member.username}',
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: OutlinedButton.icon(
-                  icon: const Icon(Icons.close),
-                  label: const Text('Выключить'),
-                  onPressed: () {
-                    final subject = _subject();
-                    if (subject.isEmpty) return;
-                    _run(
-                      '/group_permission $_groupTag $subject '
-                      '${_permissionController.text} off',
-                      'Отозвано: ${_permissionController.text} у $subject',
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
-          const Divider(height: 40),
-          ListTile(
-            leading: const Icon(Icons.arrow_upward),
-            title: const Text('Назначить админом'),
-            subtitle: const Text('Использует @username из поля выше'),
-            onTap: () {
-              final subject = _subject();
-              if (subject.isEmpty || subject == 'user') return;
-              _run(
-                '/group_promote $_groupTag $subject',
-                'Запрос: $subject → админ',
-              );
-            },
-          ),
-          ListTile(
-            leading: const Icon(Icons.arrow_downward),
-            title: const Text('Снять админа'),
-            subtitle: const Text('Возврат к роли member'),
-            onTap: () {
-              final subject = _subject();
-              if (subject.isEmpty || subject == 'user') return;
-              _run(
-                '/group_demote $_groupTag $subject',
-                'Запрос: $subject → участник',
-              );
-            },
-          ),
-          const Divider(height: 40),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
+                if (member.personal)
                   Text(
-                    'Как это работает',
-                    style: Theme.of(context).textTheme.titleSmall,
+                    'персонально',
+                    style: Theme.of(context).textTheme.labelSmall,
                   ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Персональное право перекрывает ролевое. '
-                    'Права delete и promote не выдаются роли user — '
-                    'только конкретному человеку. Ответ сервера '
-                    'приходит в чат как системное сообщение.',
+              ],
+            ),
+          ),
+          Expanded(
+            flex: 2,
+            child: member.isOwner
+                ? const Chip(
+                    label: Text('владелец'),
+                    visualDensity: VisualDensity.compact,
+                  )
+                : DropdownButton<String>(
+                    value: member.isAdmin ? 'admin' : 'member',
+                    isDense: true,
+                    underline: const SizedBox.shrink(),
+                    onChanged: canEdit
+                        ? (v) {
+                            if (v != null) _setRole(member, v);
+                          }
+                        : null,
+                    items: const [
+                      DropdownMenuItem(value: 'member', child: Text('участник')),
+                      DropdownMenuItem(value: 'admin', child: Text('админ')),
+                    ],
                   ),
-                ],
-              ),
+          ),
+          Expanded(
+            flex: 4,
+            child: Wrap(
+              spacing: 4,
+              runSpacing: 2,
+              children: kGroupPermissions.map((p) {
+                final allowedByRole = member.has(p);
+                final isAdminOnly = kAdminOnlyPermissions.contains(p);
+                final needAdmin = isAdminOnly && !member.isAdmin;
+                final enabled =
+                    canEdit && !needAdmin && !adminOnly && !member.isOwner;
+
+                return SizedBox(
+                  width: 62,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        kGroupPermissionTitles[p] ?? p,
+                        style: Theme.of(context).textTheme.labelSmall,
+                      ),
+                      Switch(
+                        value: allowedByRole,
+                        materialTapTargetSize:
+                            MaterialTapTargetSize.shrinkWrap,
+                        onChanged: enabled
+                            ? (v) => _toggle(member, p, v)
+                            : null,
+                      ),
+                    ],
+                  ),
+                );
+              }).toList(),
             ),
           ),
         ],

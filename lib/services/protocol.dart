@@ -20,6 +20,7 @@ class Protocol {
   static const int MSG_TYPE_SECURE_COMMAND = 0x0A;
   static const int MSG_TYPE_REACTION = 0x0B;
   static const int MSG_TYPE_INVALIDATE_CACHE = 0x0C;
+  static const int MSG_TYPE_GROUP_STATE = 0x0D;
 
   static const int LOGOUT_TYPE_EXIT = 0;
   static const int LOGOUT_TYPE_DELETE_ACCOUNT = 1;

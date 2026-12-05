@@ -12,6 +12,7 @@ import '../services/websocket_service.dart';
 import '../services/protocol.dart';
 import 'user_profile_screen.dart';
 import 'expanded_editor_screen.dart';
+import 'group_admin_screen.dart';
 
 typedef ChatMsg = ({
 int id,
@@ -2243,6 +2244,32 @@ class ChatScreenState extends State<ChatScreen> {
         onPressed: widget.onBack,
       )
           : null,
+      actions: [
+        if (isGroup)
+          PopupMenuButton<String>(
+            tooltip: 'Группа',
+            onSelected: (value) {
+              if (value == 'admin') {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => GroupAdminScreen(
+                      wsService: widget.wsService,
+                      group: widget.chatName,
+                      myUsername: widget.username,
+                    ),
+                  ),
+                );
+              }
+            },
+            itemBuilder: (context) => const [
+              PopupMenuItem<String>(
+                value: 'admin',
+                child: Text('Администрирование'),
+              ),
+            ],
+          ),
+      ],
     );
   }
 

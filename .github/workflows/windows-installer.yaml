@@ -75,7 +75,7 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: win-installer-${{ github.run_number }}
-          name: VartChat Windows installer #${{ github.run_number }}
+          name: VartChat Windows installer ${{ github.run_number }}
           files: output/*.exe
           fail_on_unmatched_files: true
         env:

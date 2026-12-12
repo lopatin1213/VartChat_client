@@ -47,21 +47,38 @@ class _GroupAdminScreenState extends State<GroupAdminScreen> {
   void _onPacket(Uint8List data) {
     try {
       final parsed = Protocol.parsePacket(data);
+      debugPrint(
+        '[ADMIN] пакет type=0x${parsed.type.toRadixString(16).toUpperCase()} '
+        'len=${data.length} ожидаем 0x0D',
+      );
       if (parsed.type != Protocol.MSG_TYPE_GROUP_STATE) return;
       final incoming = GroupState.parse(parsed.payload);
-      if (incoming.group.toLowerCase() != _group.toLowerCase()) return;
+      debugPrint(
+        '[ADMIN] состояние группы "${incoming.group}" '
+        'участников=${incoming.members.length} '
+        'my_role=${incoming.myRole} can_manage=${incoming.canManage} '
+        'групп=${incoming.groups.length}',
+      );
+      if (incoming.group.toLowerCase() != _group.toLowerCase()) {
+        debugPrint(
+          '[ADMIN] пропускаю: пакет про "${incoming.group}", '
+          'открыта "$_group"',
+        );
+        return;
+      }
       if (!mounted) return;
       setState(() {
         _state = incoming;
         _loading = false;
         _error = null;
       });
-    } catch (_) {
-      // Чужой формат — не наш пакет, игнорируем.
+    } catch (e, st) {
+      debugPrint('[ADMIN] ошибка разбора пакета 0x0D: $e\n$st');
     }
   }
 
   void _requestState() {
+    debugPrint('[ADMIN] запрашиваю состояние группы "$_group"');
     setState(() {
       _loading = true;
       _error = null;
@@ -137,7 +154,7 @@ class _GroupAdminScreenState extends State<GroupAdminScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text('Права группы #$_group'),
+        title: Text('Права группы ${_state?.groupName ?? _group}'),
         actions: [
           IconButton(
             tooltip: 'Обновить',
@@ -226,16 +243,19 @@ class _GroupAdminScreenState extends State<GroupAdminScreen> {
           ),
           Expanded(
             flex: 4,
-            child: Wrap(
-              spacing: 6,
-              runSpacing: 4,
+            child: Row(
               children: kGroupPermissions
                   .map(
-                    (p) => Tooltip(
-                      message: p,
-                      child: Text(
-                        kGroupPermissionTitles[p] ?? p,
-                        style: Theme.of(context).textTheme.labelSmall,
+                    (p) => Expanded(
+                      child: Tooltip(
+                        message: p,
+                        child: Text(
+                          kGroupPermissionTitles[p] ?? p,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: Theme.of(context).textTheme.labelSmall,
+                        ),
                       ),
                     ),
                   )

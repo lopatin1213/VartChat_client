@@ -12,7 +12,7 @@ import '../services/websocket_service.dart';
 import '../services/protocol.dart';
 import 'user_profile_screen.dart';
 import 'expanded_editor_screen.dart';
-import 'group_admin_screen.dart';
+import 'group_profile_screen.dart';
 
 typedef ChatMsg = ({
 int id,
@@ -38,6 +38,7 @@ class ChatScreen extends StatefulWidget {
   final String chatName;
   final String username;
   final List<ChatMsg> messages;
+  final int? initialMessageId;
   final void Function(String text) onSendMessage;
   final void Function(int msgId)? onDeleteMessage;
   final void Function(int msgId)? onHideForMe;
@@ -69,6 +70,7 @@ class ChatScreen extends StatefulWidget {
     required this.chatName,
     required this.username,
     required this.messages,
+    this.initialMessageId,
     required this.onSendMessage,
     required this.controller,
     this.onDeleteMessage,
@@ -168,6 +170,13 @@ class ChatScreenState extends State<ChatScreen> {
       if (fn != null && fn.canRequestFocus) {
         Timer(const Duration(milliseconds: 50), () {
           fn.requestFocus();
+        });
+      }
+      // Переход из поиска: прокрутить к конкретному сообщению.
+      final goTo = widget.initialMessageId;
+      if (goTo != null && goTo != 0) {
+        Timer(const Duration(milliseconds: 150), () {
+          if (mounted) _scrollToMessage(goTo);
         });
       }
     });
@@ -1108,7 +1117,7 @@ class ChatScreenState extends State<ChatScreen> {
             children: [
               Icon(Icons.report_problem, size: 20, color: Colors.orange),
               SizedBox(width: 12),
-              Text('РџРѕР¶Р°Р»РѕРІР°С‚СЊСЃСЏ', style: TextStyle(color: Colors.orange)),
+              Text('Пожаловаться', style: TextStyle(color: Colors.orange)),
             ],
           ),
         ),
@@ -2238,7 +2247,12 @@ class ChatScreenState extends State<ChatScreen> {
 
   AppBar _buildNormalAppBar() {
     final String displayName = (widget.chatName == widget.username)
-        ? 'Избранное' : (widget.titleOverride ?? (widget.chatName == 'system' ? 'VartChat System' : widget.chatName.replaceFirst(RegExp(r'^[#&]'), '')));
+        ? 'Избранное'
+        : (widget.titleOverride ??
+            (widget.chatName == 'system'
+                ? 'VartChat System'
+                : widget.chatName.replaceFirst(RegExp(r'^[#&]'), '')))
+            .replaceFirst(RegExp(r'^[#&]'), '');
     final bool isGroup = widget.chatName.startsWith('#');
     final bool isChannel = widget.chatName.startsWith('&');
     final bool isSystem = widget.chatName == 'system';
@@ -2300,28 +2314,19 @@ class ChatScreenState extends State<ChatScreen> {
           : null,
       actions: [
         if (isGroup)
-          PopupMenuButton<String>(
-            tooltip: 'Группа',
-            onSelected: (value) {
-              if (value == 'admin') {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => GroupAdminScreen(
-                      wsService: widget.wsService,
-                      group: widget.chatName,
-                      myUsername: widget.username,
-                    ),
-                  ),
-                );
-              }
-            },
-            itemBuilder: (context) => const [
-              PopupMenuItem<String>(
-                value: 'admin',
-                child: Text('Администрирование'),
+          IconButton(
+            tooltip: 'Профиль группы',
+            icon: const Icon(Icons.info_outline),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => GroupProfileScreen(
+                  wsService: widget.wsService,
+                  group: widget.chatName,
+                  myUsername: widget.username,
+                ),
               ),
-            ],
+            ),
           ),
       ],
     );
@@ -2429,7 +2434,13 @@ class ChatScreenState extends State<ChatScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final msgs = widget.messages;
+    // Стабильная сортировка по времени: история подгружается кусками,
+    // и без неё дата-разделители расставляются вперемешку.
+    final msgs = List<ChatMsg>.from(widget.messages)..sort((a, b) {
+      final t = a.timestamp.compareTo(b.timestamp);
+      if (t != 0) return t;
+      return a.id.compareTo(b.id);
+    });
     final isGroupOrChannel =
         widget.chatName.startsWith('#') || widget.chatName.startsWith('&');
     final screenWidth = MediaQuery.of(context).size.width;

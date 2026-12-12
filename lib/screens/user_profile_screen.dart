@@ -9,11 +9,16 @@ class UserProfileScreen extends StatefulWidget {
   final String username;
   final String myUsername;
 
+  /// Данные профиля сильнее общего списка контактов: родитель
+  /// обновляет по ним кэш.
+  final void Function(String username, String displayName)? onProfile;
+
   const UserProfileScreen({
     super.key,
     required this.wsService,
     required this.username,
     required this.myUsername,
+    this.onProfile,
   });
 
   @override
@@ -147,6 +152,8 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                 _hasLoaded = true;
               }
             });
+            // Профиль сильнее общего списка: отдаём данные родителю.
+            widget.onProfile?.call(parts[0], parts[4]);
           }
         }
       }

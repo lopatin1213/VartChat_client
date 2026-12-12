@@ -66,7 +66,7 @@ class GroupSummary {
     required this.role,
   });
 
-  String get title => name.isNotEmpty ? '$name (#$group)' : '#$group';
+  String get title => name.isNotEmpty ? name : group;
 
   factory GroupSummary.fromJson(Map<String, dynamic> json) => GroupSummary(
         group: json['group']?.toString() ?? '',
@@ -77,6 +77,10 @@ class GroupSummary {
 
 class GroupState {
   final String group;
+  final String groupName;
+  final String description;
+  final String creator;
+  final bool membersVisible;
   final String myRole;
   final bool canManage;
   final List<GroupSummary> groups;
@@ -86,6 +90,10 @@ class GroupState {
 
   const GroupState({
     required this.group,
+    required this.groupName,
+    required this.description,
+    required this.creator,
+    required this.membersVisible,
     required this.myRole,
     required this.canManage,
     required this.groups,
@@ -94,9 +102,27 @@ class GroupState {
     required this.members,
   });
 
+  bool get isOwner => myRole == 'owner';
+  bool get isAdmin => myRole == 'owner' || myRole == 'admin';
+
+  /// Участники с ролью админа или владельца.
+  List<GroupMemberState> get staff =>
+      members.where((m) => m.role == 'owner' || m.role == 'admin').toList();
+
+  /// Обычные участники.
+  List<GroupMemberState> get regularMembers =>
+      members.where((m) => m.role != 'owner' && m.role != 'admin').toList();
+
   static GroupState parse(List<int> bytes) {
+    var body = bytes;
+    if (body.length >= 4) {
+      final len = (body[0] << 24) | (body[1] << 16) | (body[2] << 8) | body[3];
+      if (len > 0 && body.length >= 4 + len) {
+        body = body.sublist(4, 4 + len);
+      }
+    }
     final json =
-        jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+        jsonDecode(utf8.decode(body)) as Map<String, dynamic>;
     final roles = (json['roles'] as Map<String, dynamic>? ?? const {});
 
     Set<String> roleSet(String key) =>
@@ -106,6 +132,10 @@ class GroupState {
 
     return GroupState(
       group: json['group']?.toString() ?? '',
+      groupName: json['group_name']?.toString() ?? '',
+      description: json['description']?.toString() ?? '',
+      creator: json['creator']?.toString() ?? '',
+      membersVisible: json['members_visible'] != false,
       myRole: json['my_role']?.toString() ?? '',
       canManage: json['can_manage'] == true,
       groups: (json['groups'] as List<dynamic>? ?? const [])

@@ -15,10 +15,12 @@ import '../services/database_service.dart';
 import '../services/storage_service.dart';
 import '../services/fcm_service.dart';
 import '../models/message.dart';
+import '../models/group_state.dart';
 import 'chat_screen.dart';
 import 'login_screen.dart';
 import 'settings_screen.dart';
-import 'message_search_screen.dart';
+import 'group_profile_screen.dart';
+import 'entity_search_screen.dart';
 
 enum ViewMode { chats, contacts, groups, channels }
 
@@ -56,6 +58,7 @@ class _ChatListScreenState extends State<ChatListScreen>
   List<String> _groups = [];
   final Map<String, bool> _groupMembership = {};
   final Map<String, String> _groupCreators = {};
+  final Map<String, String> _groupDisplayNames = {};
   List<String> _channels = [];
 
   final Set<String> _onlineUsers = {};
@@ -83,6 +86,10 @@ class _ChatListScreenState extends State<ChatListScreen>
   final Map<String, ScrollController> _scrollControllers = {};
 
   final Map<String, List<ChatMsg>> _messages = {};
+
+  /// id сообщения, к которому нужно прокрутить после открытия чата
+  /// (переход из поиска). Расходуется при построении ChatScreen.
+  int? _pendingScrollToMsgId;
 
   final Map<int, ReplyPreview> _replyCache = {};
   final Set<int> _requestedReplyIds = {};
@@ -142,8 +149,93 @@ class _ChatListScreenState extends State<ChatListScreen>
   }
 
   String _chatKeyFor(String sender, String recipient, bool isMe) {
-    if (recipient.startsWith('#') || recipient.startsWith('&')) return recipient;
+    if (recipient.startsWith('#')) return _canonicalGroupKey(recipient);
+    if (recipient.startsWith('&')) return recipient;
     return isMe ? recipient : sender;
+  }
+
+  /// Ключ группы всегда `#<ссылка>`. Старые сообщения могли сохраниться
+  /// с названием вместо ссылки — иначе одна группа двоится в списке.
+  String _canonicalGroupKey(String key) {
+    if (!key.startsWith('#')) return key;
+    final raw = key.substring(1);
+    if (_groupDisplayNames.containsKey(raw)) return '#$raw';
+    // Старые ключи хранили название группы («Test»), а ссылка
+    // латиницей может отличаться регистром от названия.
+    final lower = raw.toLowerCase();
+    for (final slug in _groupDisplayNames.keys) {
+      if (slug.toLowerCase() == lower) return '#$slug';
+    }
+    for (final entry in _groupDisplayNames.entries) {
+      if (entry.value.toLowerCase() == lower) {
+        return '#${entry.key}';
+      }
+    }
+    return key;
+  }
+
+  /// Переносит уже накопленные сообщения под канонические ключи групп.
+  void _normalizeGroupKeys() {
+    if (_groupDisplayNames.isEmpty) return;
+    final toMove = <String, List<ChatMsg>>{};
+    _messages.forEach((key, list) {
+      final canonical = _canonicalGroupKey(key);
+      if (canonical != key) {
+        toMove.putIfAbsent(canonical, () => []).addAll(list);
+      }
+    });
+    if (toMove.isEmpty) return;
+    toMove.forEach((canonical, list) {
+      _messages.putIfAbsent(canonical, () => []).addAll(list);
+      list.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+    });
+    _messages.removeWhere((key, _) => _canonicalGroupKey(key) != key);
+  }
+
+  /// Данные отдельной группы сильнее общего списка: сразу обновляем
+  /// кэш групп, не дожидаясь нового ответа /listgroups.
+  void _applyGroupState(GroupState state) {
+    final slug = state.group;
+    if (slug.isEmpty) return;
+    setState(() {
+      if (!_groups.contains(slug)) _groups.add(slug);
+      if (state.groupName.isNotEmpty) {
+        _groupDisplayNames[slug] = state.groupName;
+      }
+      if (state.creator.isNotEmpty) {
+        _groupCreators[slug] = state.creator;
+      }
+      _normalizeGroupKeys();
+    });
+  }
+
+  /// Стабильный порядок сообщений в чате: строго по времени, при
+  /// равном времени — по id. Смешение id и timestamp в одном
+  /// компараторе давало нестабильную сортировку дней.
+  static int _byTimeThenId(ChatMsg a, ChatMsg b) {
+    final t = a.timestamp.compareTo(b.timestamp);
+    if (t != 0) return t;
+    return a.id.compareTo(b.id);
+  }
+
+  /// Профиль пользователя сильнее общего списка контактов: обновляем
+  /// отображаемое имя сразу, не дожидаясь нового синка.
+  void _applyUserProfile(String username, String displayName) {
+    if (username.isEmpty) return;
+    final index = _contacts.indexWhere((c) => c.username == username);
+    if (index < 0) return;
+    final contact = _contacts[index];
+    final name = displayName.trim();
+    if (name.isEmpty || name == contact.displayName) return;
+    setState(() {
+      _contacts[index] = (
+        phone: contact.phone,
+        username: contact.username,
+        displayName: name,
+        firstName: contact.firstName,
+        lastName: contact.lastName,
+      );
+    });
   }
 
   String _recipientFor(ChatMsg m, String chatKey) {
@@ -317,10 +409,9 @@ class _ChatListScreenState extends State<ChatListScreen>
   void _loadMessagesFromHive() {
     final allMessages = DatabaseService.getAllMessages();
     allMessages.sort((a, b) {
-      if (a.id > 0 && b.id > 0) {
-        return a.id.compareTo(b.id);
-      }
-      return a.timestamp.compareTo(b.timestamp);
+      final t = a.timestamp.compareTo(b.timestamp);
+      if (t != 0) return t;
+      return a.id.compareTo(b.id);
     });
     for (var msg in allMessages) {
       final chatKey = _chatKeyFor(msg.sender, msg.recipient, msg.isMe);
@@ -405,12 +496,7 @@ class _ChatListScreenState extends State<ChatListScreen>
       reactionsJson: '{}',
       );
       list.add(merged);
-      list.sort((a, b) {
-        if (a.id > 0 && b.id > 0) {
-          return a.id.compareTo(b.id);
-        }
-        return a.timestamp.compareTo(b.timestamp);
-      });
+      list.sort(_byTimeThenId);
     }
 
     if (merged.id == 0) return;
@@ -1028,25 +1114,37 @@ class _ChatListScreenState extends State<ChatListScreen>
             });
           } else {
             final items = groupsPart.split(',').map((s) => s.trim()).toList();
-            final names = <String>[];
+            final keys = <String>[];
             final memberships = <String, bool>{};
+            final displayNames = <String, String>{};
             for (final item in items) {
               final parts = item.split('|');
-              final name = parts[0].trim();
-              if (name.isNotEmpty) {
-                names.add(name);
-                final creator = parts.length > 1 ? parts[1].trim() : '';
-                final isMember = parts.length > 2 ? parts[2].trim() == '1' : true;
+              // Сервер отдаёт: ссылка|название|создатель|участник.
+              final key = parts[0].trim().replaceFirst(RegExp(r'^[#&]'), '');
+              if (key.isEmpty) continue;
+              final display = parts.length > 1 && parts[1].trim().isNotEmpty
+                  ? parts[1].trim()
+                  : key;
+              final creator = parts.length > 2 ? parts[2].trim() : '';
+              final isMember =
+                  parts.length > 3 ? parts[3].trim() == '1' : true;
 
-                memberships[name] = isMember;
-                _groupCreators[name] = creator;
-              }
+              keys.add(key);
+              displayNames[key] = display;
+              memberships[key] = isMember;
+              _groupCreators[key] = creator;
             }
             setState(() {
-              _groups = names;
+              _groups = keys;
+              _groupDisplayNames
+                ..clear()
+                ..addAll(displayNames);
               _groupMembership
                 ..clear()
                 ..addAll(memberships);
+              // Названия групп пришли — сводим старые ключи к ссылкам,
+              // иначе одна группа двоится в списке чатов.
+              _normalizeGroupKeys();
             });
           }
           if (_isConnecting && mounted) setState(() => _isConnecting = false);
@@ -1092,8 +1190,17 @@ class _ChatListScreenState extends State<ChatListScreen>
           return;
         }
 
-        if (text.startsWith('[Система] Профиль|') ||
-            text.startsWith('[Система] Сессии:') ||
+        if (text.startsWith('[Система] Профиль|')) {
+          // Профиль сильнее общего списка контактов.
+          final parts =
+              text.substring('[Система] Профиль|'.length).split('|');
+          if (parts.length >= 5) {
+            _applyUserProfile(parts[0], parts[4]);
+          }
+          return;
+        }
+
+        if (text.startsWith('[Система] Сессии:') ||
             text.startsWith('[Система] Пароль успешно изменен') ||
             text.startsWith('[Система] Настройки приватности обновлены') ||
             text.startsWith('[Система] Профиль успешно обновлен') ||
@@ -1261,6 +1368,34 @@ class _ChatListScreenState extends State<ChatListScreen>
             }
           },
         );
+        return;
+      } else if (type == Protocol.MSG_TYPE_GROUP_STATE) {
+        final state = GroupState.parse(payload);
+        if (!mounted) return;
+        setState(() {
+          final key = state.group;
+          // Данные отдельной группы сильнее общего списка: обновляем
+          // название и членство, а при смене ссылки переносим ключ.
+          final stale = _groupDisplayNames.entries
+              .where((e) =>
+                  e.key.toLowerCase() != key.toLowerCase() &&
+                  e.value.toLowerCase() == state.groupName.toLowerCase())
+              .map((e) => e.key)
+              .toList();
+          for (final old in stale) {
+            final moved = _messages.remove(old);
+            if (moved != null) {
+              _messages.putIfAbsent(key, () => []).addAll(moved);
+            }
+            _groups.remove(old);
+            _groupDisplayNames.remove(old);
+            _groupMembership.remove(old);
+          }
+          if (!_groups.contains(key)) _groups.add(key);
+          _groupDisplayNames[key] = state.groupName;
+          _groupMembership[key] = state.myRole.isNotEmpty;
+          _normalizeGroupKeys();
+        });
         return;
       }
     } catch (e) {
@@ -1890,32 +2025,49 @@ class _ChatListScreenState extends State<ChatListScreen>
         return ListView.builder(
           itemCount: _groups.length,
           itemBuilder: (context, index) {
-            final groupName = _groups[index];
-            final isMember = _groupMembership[groupName] ?? false;
+            final groupKey = _groups[index];
+            final groupTitle = _groupDisplayNames[groupKey] ?? groupKey;
+            final isMember = _groupMembership[groupKey] ?? false;
 
             return ListTile(
               leading: const Icon(Icons.group),
-              title: Text(groupName),
-              subtitle: const Text('Нажмите для входа'),
-              onTap: () {
-                final chatKey = '#$groupName';
-                if (!_messages.containsKey(chatKey)) _messages[chatKey] = [];
-                setState(() => _currentView = ViewMode.chats);
-                _openChat(chatKey);
-              },
-              onLongPress: () => _showChatActions('#$groupName'),
-              trailing: isMember
-                  ? IconButton(
-                icon: const Icon(Icons.exit_to_app),
-                onPressed: () {
-                  widget.wsService.sendCommand('/leavegroup $groupName');
-                  Future.delayed(
-                    const Duration(seconds: 1),
-                        () => mounted ? _refreshChats() : null,
-                  );
-                },
-              )
-                  : null,
+              title: Text(groupTitle),
+              subtitle: Text('ссылка: $groupKey'),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => GroupProfileScreen(
+                    wsService: widget.wsService,
+                    group: groupKey,
+                    myUsername: widget.username,
+                    onState: _applyGroupState,
+                  ),
+                ),
+              ),
+              onLongPress: () => _showChatActions('#$groupKey'),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: 'Открыть чат',
+                    icon: const Icon(Icons.chat_bubble_outline),
+                    onPressed: () => _openGroupChat(groupKey),
+                  ),
+                  if (isMember)
+                    IconButton(
+                      tooltip: 'Покинуть группу',
+                      icon: const Icon(Icons.exit_to_app),
+                      onPressed: () {
+                        widget.wsService
+                            .sendCommand('/leavegroup $groupKey');
+                        Future.delayed(
+                          const Duration(seconds: 1),
+                          () => mounted ? _refreshChats() : null,
+                        );
+                      },
+                    ),
+                ],
+              ),
             );
           },
         );
@@ -1968,8 +2120,13 @@ class _ChatListScreenState extends State<ChatListScreen>
 
       case ViewMode.chats:
       default:
-        final chatEntries =
-        _messages.entries.where((entry) => entry.value.isNotEmpty).toList()
+        final mergedChats = <String, List<ChatMsg>>{};
+        for (final entry in _messages.entries) {
+          if (entry.value.isEmpty) continue;
+          final key = _canonicalGroupKey(entry.key);
+          mergedChats.putIfAbsent(key, () => []).addAll(entry.value);
+        }
+        final chatEntries = mergedChats.entries.toList()
           ..sort(
                 (a, b) =>
                 b.value.last.timestamp.compareTo(a.value.last.timestamp),
@@ -1998,7 +2155,10 @@ class _ChatListScreenState extends State<ChatListScreen>
             final bool isPersonal = !isGroup && !isChannel;
             final String displayName = isPersonal
                 ? _displayNameFor(chatKey)
-                : chatKey.replaceFirst(RegExp(r'^[#&]'), '');
+                : isGroup
+                    ? (_groupDisplayNames[chatKey.substring(1)] ??
+                        chatKey.substring(1))
+                    : chatKey.replaceFirst(RegExp(r'^[#&]'), '');
             final IconData icon = (chatKey == widget.username)
                 ? Icons.bookmark_outlined :
             isGroup
@@ -2063,6 +2223,90 @@ class _ChatListScreenState extends State<ChatListScreen>
     }
   }
 
+  Future<void> _openEntitySearch() async {
+    final users = <SearchHit>[
+      for (final c in _contacts)
+        (
+          kind: 'user',
+          key: c.username,
+          title: c.displayName.isNotEmpty ? c.displayName : c.username,
+          subtitle: '@${c.username}',
+        ),
+    ];
+    final groups = <SearchHit>[
+      for (final key in _groups)
+        (
+          kind: 'group',
+          key: '#$key',
+          title: _groupDisplayNames[key] ?? key,
+          subtitle: 'группа · $key',
+        ),
+    ];
+    final channels = <SearchHit>[
+      for (final name in _channels)
+        (
+          kind: 'channel',
+          key: '&$name',
+          title: name,
+          subtitle: 'канал · $name',
+        ),
+    ];
+    final chosen = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => EntitySearchScreen(
+          users: users,
+          groups: groups,
+          channels: channels,
+          messages: _messages,
+          onRemoteSearch: (q) =>
+              widget.wsService.sendCommand('/search $q'),
+        ),
+      ),
+    );
+    if (!mounted || chosen == null) return;
+    // Переход из поиска к конкретному сообщению: "msg:<chat>:<id>".
+    if (chosen.startsWith('msg:')) {
+      final body = chosen.substring(4);
+      final sep = body.lastIndexOf(':');
+      if (sep > 0) {
+        final chat = body.substring(0, sep);
+        final id = int.tryParse(body.substring(sep + 1));
+        if (chat.isNotEmpty && id != null) {
+          _pendingScrollToMsgId = id;
+          if (!_messages.containsKey(chat)) _messages[chat] = [];
+          setState(() => _currentView = ViewMode.chats);
+          _openChat(chat);
+          return;
+        }
+      }
+    }
+    if (chosen.startsWith('#')) {
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => GroupProfileScreen(
+            wsService: widget.wsService,
+            group: chosen.substring(1),
+            myUsername: widget.username,
+            onState: _applyGroupState,
+          ),
+        ),
+      );
+      return;
+    }
+    if (!_messages.containsKey(chosen)) _messages[chosen] = [];
+    setState(() => _currentView = ViewMode.chats);
+    _openChat(chosen);
+  }
+
+  void _openGroupChat(String groupName) {
+    final chatKey = '#$groupName';
+    if (!_messages.containsKey(chatKey)) _messages[chatKey] = [];
+    setState(() => _currentView = ViewMode.chats);
+    _openChat(chatKey);
+  }
+
   void _openChat(String chatKey) {
     if (_selectedChat == chatKey) return;
     if (_selectedChat != null) _disposeScrollController(_selectedChat!);
@@ -2115,12 +2359,21 @@ class _ChatListScreenState extends State<ChatListScreen>
     final channelName = isChannel ? chatKey.substring(1) : null;
     final activeReply = _getReplyData(chatKey);
 
+    // Переход из поиска: прокрутить к конкретному сообщению.
+    var initialMsgId = _pendingScrollToMsgId;
+    if (_selectedChat == chatKey) {
+      _pendingScrollToMsgId = null;
+      initialMsgId = null;
+    }
+    final targetInitialMsg = initialMsgId;
+
     return ChatScreen(
       key: ValueKey('chat_$chatKey'),
       wsService: widget.wsService,
       chatName: chatKey,
       username: widget.username,
       messages: _messages[chatKey] ?? [],
+      initialMessageId: targetInitialMsg,
       controller: _getController(chatKey),
       focusNode: _chatFocusNode,
       scrollController: _getScrollController(chatKey),
@@ -2132,7 +2385,10 @@ class _ChatListScreenState extends State<ChatListScreen>
       resolveDisplayName: _resolveDisplayName,
       isWide: isWide,
       onBack: _closeChat,
-      titleOverride: (!isGroup && !isChannel) ? _displayNameFor(chatKey) : null,
+      titleOverride: isGroup
+          ? (_groupDisplayNames[chatKey.substring(1)] ??
+              chatKey.substring(1))
+          : (!isChannel ? _displayNameFor(chatKey) : null),
       isOnline: _onlineUsers.contains(chatKey),
       lastSeen: _lastSeen[chatKey],
       channelRole: role,
@@ -2358,29 +2614,24 @@ class _ChatListScreenState extends State<ChatListScreen>
     );
   }
 
+  /// Кнопки поиска: по людям/группам/каналам и по сообщениям.
+  /// Общие для узкого и широкого AppBar.
+  List<Widget> _listActions() {
+    return [
+      IconButton(
+        tooltip: 'Поиск: люди, группы, каналы и сообщения',
+        icon: const Icon(Icons.search),
+        onPressed: _openEntitySearch,
+      ),
+    ];
+  }
+
   Widget _buildListScaffold({required bool isWide}) {
     return Scaffold(
       key: const ValueKey('__list__'),
       appBar: AppBar(
         title: Text('VartChat — ${widget.username}'),
-        actions: [
-          IconButton(
-            tooltip: 'Поиск по сообщениям',
-            icon: const Icon(Icons.search),
-            onPressed: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => MessageSearchScreen(
-                    messages: _messages,
-                    onRemoteSearch: (q) =>
-                        widget.wsService.sendCommand('/search $q'),
-                  ),
-                ),
-              );
-            },
-          ),
-        ],
+        actions: _listActions(),
         bottom: isWide
             ? null
             : PreferredSize(
@@ -2407,7 +2658,10 @@ class _ChatListScreenState extends State<ChatListScreen>
 
         if (isWide) {
           return Scaffold(
-            appBar: AppBar(title: Text('VartChat — ${widget.username}')),
+            appBar: AppBar(
+              title: Text('VartChat — ${widget.username}'),
+              actions: _listActions(),
+            ),
             drawer: _buildDrawer(),
             body: Column(
               children: [

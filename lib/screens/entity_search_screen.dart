@@ -148,16 +148,22 @@ class _EntitySearchScreenState extends State<EntitySearchScreen> {
 
   List<SearchHit> _entities() {
     final q = _query.trim().toLowerCase();
-    final all = <SearchHit>[
-      for (final u in widget.users)
-        (kind: 'user', key: u.key, title: u.title, subtitle: u.subtitle),
-      for (final g in widget.groups)
-        (kind: 'group', key: g.key, title: g.title, subtitle: g.subtitle),
-      for (final c in widget.channels)
-        (kind: 'channel', key: c.key, title: c.title, subtitle: c.subtitle),
-      for (final ru in _remoteUsers)
-        (kind: 'user', key: ru.key, title: ru.title, subtitle: ru.subtitle),
-    ];
+    final seen = <String>{};
+    final all = <SearchHit>[];
+    // Локальные сущности первыми — они приоритетнее (дубли сервера пропускаем).
+    for (final h in [
+      ...widget.users.map((u) => (kind: 'user', key: u.key, title: u.title, subtitle: u.subtitle)),
+      ...widget.groups.map((g) => (kind: 'group', key: g.key, title: g.title, subtitle: g.subtitle)),
+      ...widget.channels.map((c) => (kind: 'channel', key: c.key, title: c.title, subtitle: c.subtitle)),
+    ]) {
+      final dedupKey = '${h.kind}:${h.key}';
+      if (seen.add(dedupKey)) all.add(h);
+    }
+    // Серверные сущности — только те, которых ещё нет локально.
+    for (final ru in _remoteUsers) {
+      final h = (kind: 'user', key: ru.key, title: ru.title, subtitle: ru.subtitle);
+      if (seen.add('${h.kind}:${h.key}')) all.add(h);
+    }
     return all.where((h) => _entityMatches(h, q)).toList()
       ..sort((a, b) => a.title.toLowerCase().compareTo(
             b.title.toLowerCase(),

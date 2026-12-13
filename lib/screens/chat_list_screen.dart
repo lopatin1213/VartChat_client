@@ -91,6 +91,13 @@ class _ChatListScreenState extends State<ChatListScreen>
   /// (переход из поиска). Расходуется при построении ChatScreen.
   int? _pendingScrollToMsgId;
 
+  /// Закреплённые сообщения по чатам (ответ /pinned): [{id, sender, text}].
+  final Map<String, List<({int id, String sender, String text})>> _pinnedByChat =
+      {};
+
+  /// Для какого чата сейчас ожидается ответ /pinned.
+  String? _pinnedRequestFor;
+
   final Map<int, ReplyPreview> _replyCache = {};
   final Set<int> _requestedReplyIds = {};
   final Map<int, Set<int>> _pendingGetMsg = {};
@@ -918,6 +925,50 @@ class _ChatListScreenState extends State<ChatListScreen>
 
       if (type == Protocol.MSG_TYPE_SYSTEM) {
         final text = Protocol.readString(payload, 0);
+
+        // Ответ серверного /search парсится экраном поиска — здесь не показываем
+        // и не обрабатываем как системное сообщение (иначе фразы из найденных
+        // сообщений вроде «Неверный пароль» могли бы выкинуть на экран входа).
+        if (text.startsWith('[Система] Найдено ') ||
+            text.startsWith('[Система] По запросу ') ||
+            text.contains(' ничего не найдено')) {
+          return;
+        }
+
+        // Ответ серверного /pinned (закреплённые сообщения чата).
+        if (text.startsWith('[Система] Закреплённые:') ||
+            text.startsWith('[Система] Закреплённых сообщений нет')) {
+          final chat = _pinnedRequestFor;
+          _pinnedRequestFor = null;
+          if (chat != null) {
+            final parsed = <({int id, String sender, String text})>[];
+            if (text.startsWith('[Система] Закреплённые:')) {
+              final list = text
+                  .substring('[Система] Закреплённые:'.length)
+                  .trim();
+              for (final item in list.split(';;')) {
+                final parts = item.trim().split('|');
+                // Формат: Тип|id|chat|sender|content
+                if (parts.length >= 5) {
+                  final id = int.tryParse(parts[1].trim());
+                  if (id != null) {
+                    parsed.add((
+                      id: id,
+                      sender: parts[3].trim(),
+                      text: parts.sublist(4).join('|').trim(),
+                    ));
+                  }
+                }
+              }
+            }
+            if (mounted) {
+              setState(() {
+                _pinnedByChat[chat] = parsed;
+              });
+            }
+          }
+          return;
+        }
 
         if (text.startsWith('Успех|')) {
           print('>>> [UI] Получен Успех при реконнекте');
@@ -2259,8 +2310,7 @@ class _ChatListScreenState extends State<ChatListScreen>
           groups: groups,
           channels: channels,
           messages: _messages,
-          onRemoteSearch: (q) =>
-              widget.wsService.sendCommand('/search $q'),
+          ws: widget.wsService,
         ),
       ),
     );
@@ -2324,10 +2374,31 @@ class _ChatListScreenState extends State<ChatListScreen>
       final sc = _scrollControllers[chatKey];
       if (sc != null && sc.hasClients) sc.jumpTo(0);
       _requestHistoryInitial(chatKey);
+      _requestPinnedFor(chatKey);
       Future.delayed(const Duration(milliseconds: 300), () {
         if (mounted && _selectedChat == chatKey) _sendReadForChat(chatKey);
       });
     });
+  }
+
+  /// Запрашивает список закреплённых сообщений чата.
+  /// [force] — перезапросить, даже если уже получено (после pin/unpin).
+  void _requestPinnedFor(String chatKey, {bool force = false}) {
+    if (!force && _pinnedByChat.containsKey(chatKey)) return;
+    final String kind;
+    if (chatKey.startsWith('#')) {
+      kind = 'g';
+    } else if (chatKey.startsWith('&')) {
+      kind = 'c';
+    } else {
+      kind = 'p';
+    }
+    _pinnedRequestFor = chatKey;
+    try {
+      widget.wsService.sendCommand('/pinned $kind $chatKey');
+    } catch (_) {
+      _pinnedRequestFor = null;
+    }
   }
 
   void _closeChat() {
@@ -2373,6 +2444,7 @@ class _ChatListScreenState extends State<ChatListScreen>
       chatName: chatKey,
       username: widget.username,
       messages: _messages[chatKey] ?? [],
+      pinnedMessages: _pinnedByChat[chatKey],
       initialMessageId: targetInitialMsg,
       controller: _getController(chatKey),
       focusNode: _chatFocusNode,
@@ -2406,6 +2478,7 @@ class _ChatListScreenState extends State<ChatListScreen>
       onCancelReply: () => _cancelReply(chatKey),
       resolveReply: (replyToId) => _resolveReplyFor(chatKey, replyToId),
       onReaction: (msgId, emoji) => widget.wsService.sendReaction(msgId, _kindForChat(chatKey), emoji),
+      onPinChanged: () => _requestPinnedFor(chatKey, force: true),
     );
   }
 

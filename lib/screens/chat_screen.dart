@@ -38,6 +38,7 @@ class ChatScreen extends StatefulWidget {
   final String chatName;
   final String username;
   final List<ChatMsg> messages;
+  final List<({int id, String sender, String text})>? pinnedMessages;
   final int? initialMessageId;
   final void Function(String text) onSendMessage;
   final void Function(int msgId)? onDeleteMessage;
@@ -63,6 +64,7 @@ class ChatScreen extends StatefulWidget {
   final ReplyPreview? Function(int replyToId)? resolveReply;
   final List<String> typingUsers;
   final void Function(int msgId, String emoji)? onReaction;
+  final VoidCallback? onPinChanged;
 
   const ChatScreen({
     super.key,
@@ -70,6 +72,7 @@ class ChatScreen extends StatefulWidget {
     required this.chatName,
     required this.username,
     required this.messages,
+    this.pinnedMessages,
     this.initialMessageId,
     required this.onSendMessage,
     required this.controller,
@@ -95,6 +98,7 @@ class ChatScreen extends StatefulWidget {
     this.resolveReply,
     this.typingUsers = const [],
     this.onReaction,
+    this.onPinChanged,
   });
 
   @override
@@ -1152,21 +1156,19 @@ class ChatScreenState extends State<ChatScreen> {
 
   void _pinMessage(int msgId, {required bool pin}) {
     final String kind;
-    final String chat;
     if (widget.chatName.startsWith('#')) {
       kind = 'g';
-      chat = widget.chatName;
     } else if (widget.chatName.startsWith('&')) {
       kind = 'c';
-      chat = widget.chatName;
     } else {
       kind = 'p';
-      chat = widget.chatName;
     }
+    // Сервер находит сообщение по id и сам определяет чат/права.
     final cmd = pin
-        ? '/pin $kind $chat $msgId'
-        : '/unpin $kind $chat $msgId';
+        ? '/pin $kind $msgId'
+        : '/unpin $kind $msgId';
     widget.wsService.sendCommand(cmd);
+    widget.onPinChanged?.call();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(pin ? 'Сообщение закреплено' : 'Сообщение откреплено'),
@@ -1392,42 +1394,101 @@ class ChatScreenState extends State<ChatScreen> {
     if (sc == null || !sc.hasClients) return;
 
     final revIndex = msgs.length - 1 - idx;
-    double avgHeight = 72.0;
-    const maxAttempts = 6;
+    double maxExtent = sc.position.maxScrollExtent;
 
-    for (int attempt = 0; attempt < maxAttempts; attempt++) {
-      if (!mounted || gen != _scrollGeneration) return;
-      final estimated = (revIndex * avgHeight).clamp(
-        0.0,
-        sc.position.maxScrollExtent,
-      );
-      try {
-        await sc.animateTo(
-          estimated,
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOutCubic,
-        );
-      } catch (_) {
-        return;
-      }
-      await Future.delayed(const Duration(milliseconds: 30));
+    // Начальная оценка: offset линейно пропорционален revIndex, т.к. список reverse:true.
+    double guess = maxExtent > 0 && msgs.length > 1
+        ? (revIndex / (msgs.length - 1)) * maxExtent
+        : 0.0;
+    double lo = 0.0;
+    double hi = maxExtent;
+
+    for (int attempt = 0; attempt < 7; attempt++) {
       if (!mounted || gen != _scrollGeneration) return;
 
+      // Если цель уже отрендерена рядом — точная прокрутка.
       final ctx = _msgKeys['msg_$targetId']?.currentContext;
       if (ctx != null) {
         try {
           await Scrollable.ensureVisible(
             ctx,
-            duration: const Duration(milliseconds: 180),
+            duration: const Duration(milliseconds: 200),
             alignment: 0.5,
             curve: Curves.easeOutCubic,
           );
         } catch (_) {}
         return;
       }
-      avgHeight *= 0.6;
+
+      try {
+        await sc.animateTo(
+          guess,
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
+        );
+      } catch (_) {
+        return;
+      }
+      if (!mounted || gen != _scrollGeneration) return;
+      await Future.delayed(const Duration(milliseconds: 60));
+
+      // Находим видимое (отрендеренное) сообщение и по его id понимаем направление.
+      final visibleIdx = _findVisibleMsgRevIndex();
+      if (visibleIdx < 0) {
+        // Ничего не видно — сужаем диапазон к предполагаемой цели.
+        lo = guess;
+        guess = (guess + hi) / 2;
+        continue;
+      }
+
+      if (revIndex == visibleIdx) {
+        // Цель уже на этом месте — точная прокрутка.
+        final ctx2 = _msgKeys['msg_$targetId']?.currentContext;
+        if (ctx2 != null) {
+          try {
+            await Scrollable.ensureVisible(
+              ctx2,
+              duration: const Duration(milliseconds: 200),
+              alignment: 0.5,
+              curve: Curves.easeOutCubic,
+            );
+          } catch (_) {}
+        }
+        return;
+      } else if (revIndex < visibleIdx) {
+        // Цель имеет меньший revIndex → она ниже по ленте → offset меньше текущего.
+        hi = guess;
+        guess = _mid(lo, hi);
+      } else {
+        // Цель имеет больший revIndex (выше по ленте) → offset больше текущего.
+        lo = guess;
+        guess = _mid(lo, hi);
+      }
     }
   }
+
+  // Возвращает revIndex видимого (первого загруженного) сообщения, либо -1.
+  int _findVisibleMsgRevIndex() {
+    final msgs = widget.messages;
+    final sc = widget.scrollController;
+    if (sc == null || !sc.hasClients) return -1;
+    // В reverse:true видны сообщения с revIndex рядом с тем, что отображается в окне.
+    for (int i = 0; i < msgs.length; i++) {
+      final ctx = _msgKeys['msg_${msgs[i].id}']?.currentContext;
+      if (ctx == null) continue;
+      final box = ctx.findRenderObject();
+      if (box is! RenderBox) continue;
+      final pos = box.localToGlobal(Offset.zero);
+      final viewport = sc.position.viewportDimension;
+      if (pos.dy >= -box.size.height &&
+          pos.dy <= viewport) {
+        return msgs.length - 1 - i;
+      }
+    }
+    return -1;
+  }
+
+  double _mid(double a, double b) => (a + b) / 2;
 
   bool _mayContainWidgetSpan(String text) {
     if (RegExp(r'\$\$[^$]+\$\$').hasMatch(text)) return true;
@@ -1735,7 +1796,7 @@ class ChatScreenState extends State<ChatScreen> {
         border: isSelected
             ? Border.all(color: Colors.blue, width: 2)
             : isHighlighted
-            ? Border.all(color: Colors.orange, width: 2.5)
+            ? Border.all(color: Colors.amber, width: 2.5)
             : isBeingEdited
             ? Border.all(color: Theme.of(context).colorScheme.primary, width: 2)
             : null,
@@ -2510,6 +2571,9 @@ class ChatScreenState extends State<ChatScreen> {
         appBar: appBar,
         body: Column(
           children: [
+            if (widget.pinnedMessages != null &&
+                widget.pinnedMessages!.isNotEmpty)
+              _buildPinnedBanner(),
             Expanded(
               child: Stack(
                 children: [
@@ -2531,6 +2595,68 @@ class ChatScreenState extends State<ChatScreen> {
             ),
             _buildBottomArea(inputPadding),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPinnedBanner() {
+    final pinned = widget.pinnedMessages ?? const [];
+    return SafeArea(
+      bottom: false,
+      child: Material(
+        color: Theme.of(context).colorScheme.surfaceContainerHighest,
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.push_pin,
+                    size: 14,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    'Закреплённые (${pinned.length})',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              for (final p in pinned.take(3))
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _scrollToMessage(p.id),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.subdirectory_arrow_right,
+                            size: 12, color: Colors.grey),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            '${p.sender}: ${p.text}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );

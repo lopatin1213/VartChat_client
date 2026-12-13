@@ -55,7 +55,7 @@ class _MessageSearchScreenState extends State<MessageSearchScreen> {
 
   String _subtitle(({String chat, ChatMsg msg}) r) {
     final when = DateFormat('dd.MM.yyyy HH:mm').format(
-      DateTime.fromMillisecondsSinceEpoch(r.msg.timestamp * 1000),
+      DateTime.fromMillisecondsSinceEpoch(r.msg.timestamp),
     );
     return '${_chatTitle(r.chat)} · ${r.msg.sender} · $when';
   }

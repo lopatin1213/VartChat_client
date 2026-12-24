@@ -79,5 +79,12 @@ Source: "{#ProjectDir}\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Fl
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
+[Registry]
+; Регистрируем схему vartchat:// для deeplink-ссылок (HKCU, без прав администратора).
+Root: HKCU; Subkey: "Software\Classes\vartchat"; ValueType: string; ValueName: ""; ValueData: "URL:VartChat Protocol"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\vartchat"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\vartchat\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"
+Root: HKCU; Subkey: "Software\Classes\vartchat\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
+
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent

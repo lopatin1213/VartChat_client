@@ -2,6 +2,8 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include <app_links/app_links_plugin_c_api.h>
+
 #include "flutter_window.h"
 #include "utils.h"
 
@@ -21,6 +23,16 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
+
+  // Запуск по ссылке vartchat://... при уже открытом приложении:
+  // передаём ссылку существующему окну и выходим.
+  if (command_line_arguments.size() == 1 &&
+      command_line_arguments[0].rfind("vartchat:", 0) == 0) {
+    if (SendAppLinkToInstance()) {
+      ::CoUninitialize();
+      return EXIT_SUCCESS;
+    }
+  }
 
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 

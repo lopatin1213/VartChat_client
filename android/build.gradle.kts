@@ -19,6 +19,15 @@ subprojects {
     project.evaluationDependsOn(":app")
 }
 
+// Встроенный lint из AGP 9.3.1 падает на плагинах (NoSuchMethodError
+// List.removeLast() на Java 17), поэтому отключаем lint-проверки
+// release-сборки во всех модулях, включая Flutter-плагины.
+subprojects {
+    tasks.matching { it.name.startsWith("lintVital") }.configureEach {
+        enabled = false
+    }
+}
+
 tasks.register<Delete>("clean") {
     delete(rootProject.layout.buildDirectory)
 }

@@ -14,6 +14,7 @@ import '../services/crypto_service.dart';
 import '../services/database_service.dart';
 import '../services/storage_service.dart';
 import '../services/fcm_service.dart';
+import '../services/deep_link_service.dart';
 import '../models/message.dart';
 import '../models/group_state.dart';
 import 'chat_screen.dart';
@@ -63,7 +64,7 @@ class _ChatListScreenState extends State<ChatListScreen>
 
   final Set<String> _onlineUsers = {};
   final Map<String, int> _lastSeen = {};
-  Map<String, ({String creator, bool isSubscribed})> _channelInfo = {};
+  Map<String, ({String creator, bool isSubscribed, String role, Set<String> permissions})> _channelInfo = {};
 
   String? _selectedChat;
   String? _lastRenderedChat;
@@ -71,6 +72,7 @@ class _ChatListScreenState extends State<ChatListScreen>
 
   StreamSubscription? _subscription;
   StreamSubscription? _sharingSub;
+  StreamSubscription<String>? _deepLinkSub;
   Timer? _reconnectTimer;
   Timer? _periodicTimer;
   int _reconnectAttempts = 0;
@@ -312,6 +314,7 @@ class _ChatListScreenState extends State<ChatListScreen>
     _refreshChats();
 
     _initSharingListener();
+    _initDeepLinkListener();
 
     _checkPendingReply();
 
@@ -376,6 +379,7 @@ class _ChatListScreenState extends State<ChatListScreen>
     _requestedReplyIds.clear();
     _outbox.clear();
     _sharingSub?.cancel();
+    _deepLinkSub?.cancel();
     for (final c in _draftControllers.values) {
       c.dispose();
     }
@@ -1262,7 +1266,7 @@ class _ChatListScreenState extends State<ChatListScreen>
             });
           } else {
             final names = <String>[];
-            final infoMap = <String, ({String creator, bool isSubscribed})>{};
+            final infoMap = <String, ({String creator, bool isSubscribed, String role, Set<String> permissions})>{};
             for (final item in channelsPart.split(',').map((s) => s.trim())) {
               final parts = item.split('|');
               final name = parts[0].trim();
@@ -1271,8 +1275,21 @@ class _ChatListScreenState extends State<ChatListScreen>
                 final isSub = isNewFormat
                     ? (parts.length > 2 && parts[2].trim() == '1')
                     : true;
+                final role = parts.length > 3 ? parts[3].trim() : '';
+                final perms = parts.length > 4
+                    ? parts[4]
+                        .split(',')
+                        .map((e) => e.trim())
+                        .where((e) => e.isNotEmpty)
+                        .toSet()
+                    : <String>{};
                 names.add(name);
-                infoMap[name] = (creator: creator, isSubscribed: isSub);
+                infoMap[name] = (
+                  creator: creator,
+                  isSubscribed: isSub,
+                  role: role,
+                  permissions: perms,
+                );
               }
             }
             setState(() {
@@ -1847,7 +1864,10 @@ class _ChatListScreenState extends State<ChatListScreen>
     if (!chatKey.startsWith('&')) return ChannelRole.subscriber;
     final info = _channelInfo[chatKey.substring(1)];
     if (info == null) return ChannelRole.subscriber;
-    if (info.creator == widget.username) return ChannelRole.creator;
+    if (info.creator == widget.username || info.role == 'owner') {
+      return ChannelRole.creator;
+    }
+    if (info.role == 'admin') return ChannelRole.subscriber;
     return info.isSubscribed ? ChannelRole.subscriber : ChannelRole.guest;
   }
 
@@ -2273,10 +2293,13 @@ class _ChatListScreenState extends State<ChatListScreen>
             final channelName = _channels[index];
             final info = _channelInfo[channelName];
             final isOwner = info?.creator == widget.username;
+            final isAdmin = info?.role == 'admin';
             final isSubscribed = info?.isSubscribed ?? false;
             final String subtitle = isOwner
                 ? 'Ваш канал'
-                : (isSubscribed ? 'Вы подписаны' : 'Не подписан');
+                : (isAdmin
+                    ? 'Админ канала'
+                    : (isSubscribed ? 'Вы подписаны' : 'Не подписан'));
 
             return ListTile(
               leading: const Icon(Icons.campaign),
@@ -2464,8 +2487,13 @@ class _ChatListScreenState extends State<ChatListScreen>
         final chat = body.substring(0, sep);
         final id = int.tryParse(body.substring(sep + 1));
         if (chat.isNotEmpty && id != null) {
-          _pendingScrollToMsgId = id;
           if (!_messages.containsKey(chat)) _messages[chat] = [];
+          if (id != 0 && !_messages[chat]!.any((m) => m.id == id)) {
+            // Сообщение нашлось на сервере, но его нет в локальной
+            // истории — догружаем его по id, чтобы прокрутить к нему.
+            _scheduleGetMsg(_kindForChat(chat), id);
+          }
+          _pendingScrollToMsgId = id;
           setState(() => _currentView = ViewMode.chats);
           _openChat(chat);
           return;
@@ -2493,6 +2521,27 @@ class _ChatListScreenState extends State<ChatListScreen>
 
   void _openGroupChat(String groupName) {
     final chatKey = '#$groupName';
+    if (!_messages.containsKey(chatKey)) _messages[chatKey] = [];
+    setState(() => _currentView = ViewMode.chats);
+    _openChat(chatKey);
+  }
+
+  void _initDeepLinkListener() {
+    _deepLinkSub?.cancel();
+    _deepLinkSub = DeepLinkService.instance.targets.listen(
+      _openDeepLinkTarget,
+    );
+    final pending = DeepLinkService.instance.takePending();
+    if (pending != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openDeepLinkTarget(pending);
+      });
+    }
+  }
+
+  void _openDeepLinkTarget(String chatKey) {
+    if (!mounted) return;
+    print('[DEEPLINK] Открываю чат $chatKey');
     if (!_messages.containsKey(chatKey)) _messages[chatKey] = [];
     setState(() => _currentView = ViewMode.chats);
     _openChat(chatKey);
@@ -2572,12 +2621,16 @@ class _ChatListScreenState extends State<ChatListScreen>
     final activeReply = _getReplyData(chatKey);
 
     // Переход из поиска: прокрутить к конкретному сообщению.
-    var initialMsgId = _pendingScrollToMsgId;
-    if (_selectedChat == chatKey) {
-      _pendingScrollToMsgId = null;
-      initialMsgId = null;
+    // Передаём id один раз, после построения сбрасываем, чтобы повторный
+    // поиск в том же чате снова давал прокрутку.
+    final targetInitialMsg = _pendingScrollToMsgId;
+    if (targetInitialMsg != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _pendingScrollToMsgId == targetInitialMsg) {
+          setState(() => _pendingScrollToMsgId = null);
+        }
+      });
     }
-    final targetInitialMsg = initialMsgId;
 
     return ChatScreen(
       key: ValueKey('chat_$chatKey'),
@@ -2606,6 +2659,9 @@ class _ChatListScreenState extends State<ChatListScreen>
       isOnline: _onlineUsers.contains(chatKey),
       lastSeen: _lastSeen[chatKey],
       channelRole: role,
+      channelPermissions: isChannel
+          ? (_channelInfo[chatKey.substring(1)]?.permissions ?? const <String>{})
+          : null,
       onSubscribe: channelName != null
           ? () => _subscribeToChannel(channelName)
           : null,

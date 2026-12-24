@@ -55,6 +55,9 @@ class ChatScreen extends StatefulWidget {
   final bool isOnline;
   final int? lastSeen;
   final ChannelRole? channelRole;
+
+  /// Эффективные права пользователя в канале (приходит в списке каналов).
+  final Set<String>? channelPermissions;
   final VoidCallback? onSubscribe;
   final bool isGroupMember;
   final VoidCallback? onJoinGroup;
@@ -92,6 +95,7 @@ class ChatScreen extends StatefulWidget {
     this.isOnline = false,
     this.lastSeen,
     this.channelRole,
+    this.channelPermissions,
     this.onSubscribe,
     this.isGroupMember = true,
     this.onJoinGroup,
@@ -122,6 +126,12 @@ class ChatScreenState extends State<ChatScreen> {
 
   int _scrollGeneration = 0;
   bool _isAtBottom = true;
+
+  /// Сообщение, к которому нужно прокрутить после перехода из поиска.
+  /// Ждём, пока оно появится в списке (история/ответ /getmsg приходят позже).
+  int? _pendingScrollTargetId;
+  int _pendingScrollTries = 0;
+  Timer? _pendingScrollTimer;
 
   /// id закреплённого, ближайшего к текущей позиции прокрутки (по-телеграммовски).
   int? _nearestPinnedId;
@@ -182,12 +192,13 @@ class ChatScreenState extends State<ChatScreen> {
           fn.requestFocus();
         });
       }
-      // Переход из поиска: прокрутить к конкретному сообщению.
+      // Переход из поиска: прокрутить к конкретному сообщению,
+      // когда оно появится в списке (история может прийти позже).
       final goTo = widget.initialMessageId;
       if (goTo != null && goTo != 0) {
-        Timer(const Duration(milliseconds: 150), () {
-          if (mounted) _scrollToMessage(goTo);
-        });
+        _pendingScrollTargetId = goTo;
+        _pendingScrollTries = 0;
+        _schedulePendingScroll();
       }
       _updateNearestPinned();
     });
@@ -223,6 +234,48 @@ class ChatScreenState extends State<ChatScreen> {
       });
     }
     _handleNewMessages();
+    final goTo = widget.initialMessageId;
+    if (goTo != null && goTo != 0 && goTo != oldWidget.initialMessageId) {
+      _pendingScrollTargetId = goTo;
+      _pendingScrollTries = 0;
+      _schedulePendingScroll();
+    } else if (_pendingScrollTargetId != null &&
+        widget.messages.any((m) => m.id == _pendingScrollTargetId)) {
+      _schedulePendingScroll();
+    }
+  }
+
+  /// Ждёт появления целевого сообщения в списке и прокручивает к нему.
+  void _schedulePendingScroll() {
+    final target = _pendingScrollTargetId;
+    if (target == null) return;
+    _pendingScrollTimer?.cancel();
+    _pendingScrollTimer = Timer(const Duration(milliseconds: 200), () {
+      if (!mounted || _pendingScrollTargetId != target) return;
+      final sc = widget.scrollController;
+      final hasMessage = widget.messages.any((m) => m.id == target);
+      final hasClients = sc == null || sc.hasClients;
+      if (hasMessage && hasClients) {
+        _pendingScrollTargetId = null;
+        _pendingScrollTries = 0;
+        _scrollToMessage(target);
+        return;
+      }
+      _pendingScrollTries++;
+      if (_pendingScrollTries >= 30) {
+        _pendingScrollTargetId = null;
+        _pendingScrollTries = 0;
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Сообщение не найдено в загруженной истории'),
+            ),
+          );
+        }
+        return;
+      }
+      _schedulePendingScroll();
+    });
   }
 
   @override
@@ -239,6 +292,7 @@ class ChatScreenState extends State<ChatScreen> {
     }
 
     _presenceTimer?.cancel();
+    _pendingScrollTimer?.cancel();
     widget.scrollController?.removeListener(_onScrollListener);
     _msgKeys.clear();
     super.dispose();
@@ -469,7 +523,10 @@ class ChatScreenState extends State<ChatScreen> {
       }
     }
 
-    if (newOnes.isNotEmpty && newOnes.last.isMe && _editingMsgId == null) {
+    if (_pendingScrollTargetId == null &&
+        newOnes.isNotEmpty &&
+        newOnes.last.isMe &&
+        _editingMsgId == null) {
       _scrollToBottom();
     }
   }
@@ -881,18 +938,30 @@ class ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  bool _channelCan(String permission) {
+    final perms = widget.channelPermissions;
+    if (perms != null) return perms.contains(permission);
+    return widget.channelRole == ChannelRole.creator;
+  }
+
   bool _canDelete(bool isMe) {
     final chatKey = widget.chatName;
     if (chatKey.startsWith('#')) return false;
-    if (chatKey.startsWith('&'))
-      return widget.channelRole == ChannelRole.creator;
+    if (chatKey.startsWith('&')) {
+      if (widget.channelRole == ChannelRole.creator) return true;
+      if (_channelCan('delete')) return true;
+      return isMe && _channelCan('write_message');
+    }
     return isMe;
   }
 
   bool _canEdit(bool isMe) {
     final chatKey = widget.chatName;
-    if (chatKey.startsWith('&'))
-      return widget.channelRole == ChannelRole.creator;
+    if (chatKey.startsWith('&')) {
+      if (widget.channelRole == ChannelRole.creator) return true;
+      if (_channelCan('delete')) return true;
+      return isMe && _channelCan('write_message');
+    }
     return isMe;
   }
 
@@ -900,8 +969,10 @@ class ChatScreenState extends State<ChatScreen> {
     if (_selectedIds.isEmpty) return false;
     final chatKey = widget.chatName;
     if (chatKey.startsWith('#')) return false;
-    if (chatKey.startsWith('&'))
-      return widget.channelRole == ChannelRole.creator;
+    if (chatKey.startsWith('&')) {
+      return widget.channelRole == ChannelRole.creator ||
+          _channelCan('delete');
+    }
     for (final msg in widget.messages) {
       if (_selectedIds.contains(msg.id) && !msg.isMe) return false;
     }
@@ -2393,7 +2464,25 @@ class ChatScreenState extends State<ChatScreen> {
           ],
         );
       case ChannelRole.subscriber:
-        return const SizedBox.shrink();
+        if (!_channelCan('write_message')) {
+          return const SizedBox.shrink();
+        }
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            inputWidgets,
+            if (_showEmojiPicker)
+              SizedBox(
+                height: 250,
+                child: EmojiPicker(
+                  onEmojiSelected: (category, emoji) {
+                    _insertEmoji(emoji.emoji);
+                  },
+                  onBackspacePressed: _onEmojiBackspace,
+                ),
+              ),
+          ],
+        );
       case ChannelRole.guest:
         return _buildSubscribeButton(inputPadding);
     }

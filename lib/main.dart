@@ -12,6 +12,7 @@ import 'models/chat.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'services/fcm_service.dart';
 import 'services/notification_service.dart';
+import 'services/deep_link_service.dart';
 import 'dart:io';
 
 void main() {
@@ -51,6 +52,10 @@ Future<void> _bootstrap() async {
     print('>>> [MAIN] 1. Старт _bootstrap');
     WidgetsFlutterBinding.ensureInitialized();
     print('>>> [MAIN] 2. Binding готов');
+
+    print('>>> [MAIN] 2.1. Инициализируем deeplink...');
+    await DeepLinkService.instance.init();
+    print('>>> [MAIN] 2.2. Deeplink OK');
 
     print('>>> [MAIN] 3. Инициализируем Notifications...');
     await NotificationService.init();

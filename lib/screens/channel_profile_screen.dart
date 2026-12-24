@@ -6,9 +6,11 @@ import 'package:flutter/material.dart';
 import '../models/channel_state.dart';
 import '../services/protocol.dart';
 import '../services/websocket_service.dart';
+import 'channel_settings_screen.dart';
 
-/// Профиль канала: название, создатель и список участников.
-/// Список участников сервер отдаёт только администрации канала.
+/// Профиль канала: название, создатель и список подписчиков.
+/// Карандаш в правом верхнем углу ведёт в настройки канала.
+/// Список подписчиков сервер отдаёт только администрации канала.
 class ChannelProfileScreen extends StatefulWidget {
   final WebSocketService wsService;
   final String channel;
@@ -32,7 +34,7 @@ class _ChannelProfileScreenState extends State<ChannelProfileScreen> {
   @override
   void initState() {
     super.initState();
-    _channel = widget.channel.replaceFirst(RegExp(r'^[&]'), '');
+    _channel = widget.channel.replaceFirst(RegExp(r'^[&#]'), '');
     _sub = widget.wsService.onMessage.listen(_onPacket);
     _request();
   }
@@ -48,6 +50,7 @@ class _ChannelProfileScreenState extends State<ChannelProfileScreen> {
       final parsed = Protocol.parsePacket(data);
       if (parsed.type != Protocol.MSG_TYPE_CHANNEL_STATE) return;
       final incoming = ChannelState.parse(parsed.payload);
+      if (incoming.channel.toLowerCase() != _channel.toLowerCase()) return;
       if (!mounted) return;
       setState(() {
         _state = incoming;
@@ -63,6 +66,19 @@ class _ChannelProfileScreenState extends State<ChannelProfileScreen> {
     widget.wsService.sendCommand('/channel_state $_channel');
   }
 
+  Future<void> _openSettings() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ChannelSettingsScreen(
+          wsService: widget.wsService,
+          channel: _channel,
+        ),
+      ),
+    );
+    if (mounted) _request();
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = _state;
@@ -70,6 +86,13 @@ class _ChannelProfileScreenState extends State<ChannelProfileScreen> {
       appBar: AppBar(
         title: const Text('Профиль канала'),
         actions: [
+          IconButton(
+            tooltip: state?.canManage == true
+                ? 'Настройки канала'
+                : 'Настройки доступны администрации',
+            icon: const Icon(Icons.edit),
+            onPressed: _openSettings,
+          ),
           IconButton(
             tooltip: 'Обновить',
             icon: const Icon(Icons.refresh),
@@ -169,7 +192,11 @@ class _ChannelProfileScreenState extends State<ChannelProfileScreen> {
                 ),
               ),
               title: Text('@${m.username}'),
-              subtitle: Text(m.isOwner ? 'Создатель' : 'Подписчик'),
+              subtitle: Text(
+                m.isOwner
+                    ? 'Создатель'
+                    : (m.role == 'admin' ? 'Админ' : 'Подписчик'),
+              ),
             ),
           ),
       ],

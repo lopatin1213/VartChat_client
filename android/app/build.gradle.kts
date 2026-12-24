@@ -1,4 +1,3 @@
-import com.android.build.gradle.internal.api.BaseVariantOutputImpl
 plugins {
     id("com.android.application")
     // START: FlutterFire Configuration
@@ -73,6 +72,11 @@ android {
                 }
             }
 
+            lint {
+                checkReleaseBuilds = false
+                abortOnError = false
+            }
+
             buildTypes {
                 getByName("release") {
 
@@ -85,41 +89,6 @@ android {
                     signingConfig = signingConfigs.getByName("release")
                 }
             }
-            applicationVariants.all {
-    // Только для release-сборки
-    if (buildType.name != "release") return@all
-
-    val versionName = defaultConfig.versionName
-    val versionCode = defaultConfig.versionCode
-
-    outputs.all {
-        val output = this as BaseVariantOutputImpl
-        if (output.outputFileName.endsWith(".apk")) {
-            output.outputFileName =
-                "../../flutter-apk/vartchat-${versionName}(${versionCode}).apk"
-        }
-    }
-
-    // Удаляем старый APK до упаковки: если версия в pubspec.yaml не менялась,
-    // имя файла совпадёт, и IncrementalSplitter упадёт с "already contains entry".
-    val flutterRoot = rootProject.projectDir.parentFile
-    val oldApk = File(
-        flutterRoot,
-        "build/app/outputs/flutter-apk/vartchat-${versionName}(${versionCode}).apk"
-    )
-    val packageTaskName = "package${name.replaceFirstChar { it.uppercaseChar() }}"
-
-    tasks.matching { it.name == packageTaskName }.configureEach {
-        doFirst {
-            if (oldApk.exists()) {
-                val deleted = oldApk.delete()
-                println(
-                    "[build.gradle.kts] Old APK ${if (deleted) "has been deleted" else "has NOT been deleted"}: ${oldApk.name}"
-                )
-            }
-        }
-    }
-}
         }
 
 kotlin {
@@ -130,4 +99,23 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+// AGP 9.3+ не разрешает пути в outputFileName, поэтому после сборки
+// release-APK копируем его в build/app/outputs/flutter-apk под именем
+// vartchat-<versionName>(<versionCode>).apk. Рядом Flutter кладёт
+// стандартный app-release.apk, который он ожидает при сборке.
+val copyReleaseApkNamed = tasks.register<Copy>("copyReleaseApkNamed") {
+    dependsOn("packageRelease")
+    val versionName = android.defaultConfig.versionName ?: "app"
+    val versionCode = android.defaultConfig.versionCode ?: 0
+    from(layout.buildDirectory.dir("outputs/apk/release")) {
+        include("app-release.apk")
+        rename { "vartchat-${versionName}(${versionCode}).apk" }
+    }
+    into(layout.buildDirectory.dir("outputs/flutter-apk"))
+}
+
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    finalizedBy(copyReleaseApkNamed)
 }

@@ -11,6 +11,7 @@ import 'package:web_socket_channel/io.dart';
 
 class WebSocketService {
   WebSocketChannel? _channel;
+  StreamSubscription<dynamic>? _channelSubscription;
   StreamController<Uint8List>? _messageController;
   Stream<Uint8List> get onMessage =>
       _messageController?.stream ?? const Stream.empty();
@@ -62,7 +63,8 @@ class WebSocketService {
     await disconnect();
     if (serverUrl.trim().isEmpty) throw Exception('Адрес сервера не может быть пустым');
 
-    _messageController = StreamController<Uint8List>.broadcast();
+    final controller = StreamController<Uint8List>.broadcast();
+    _messageController = controller;
     var url = serverUrl.trim();
     if (!url.startsWith('ws://') && !url.startsWith('wss://')) {
       url = (url.startsWith('localhost') || url.startsWith('127.0.0.1')) ? 'ws://$url' : 'wss://$url';
@@ -79,29 +81,48 @@ class WebSocketService {
       print('>>> [WS BG] Channel ready!');
     }).catchError((e) {
       print('>>> [WS BG] Channel ready error: $e');
-      if (_channel == channel) _channel = null;
+      _dropChannel(channel);
     });
 
-    channel.stream.listen(
-          (data) {
-        if (data is Uint8List) _messageController?.add(data);
+    _channelSubscription = channel.stream.listen(
+      (data) {
+        if (!identical(_channel, channel)) return;
+        if (data is Uint8List && !controller.isClosed) controller.add(data);
       },
       onDone: () {
         print('>>> [WS BG] Channel stream onDone');
-        if (_channel == channel) {
-          _channel = null;
-          _messageController?.close();
-          _messageController = null;
-        }
+        _dropChannel(channel);
       },
       onError: (error) {
         print('>>> [WS BG] Channel stream onError: $error');
-        if (_channel == channel) {
-          _channel = null;
-          _messageController?.addError(error);
-        }
+        _dropChannel(channel, error: error);
       },
     );
+  }
+
+  /// Полностью сбрасывает состояние канала: закрытый/зависший сокет больше
+  /// не считается подключённым, ключ сессии обнуляется, подписка снимается.
+  void _dropChannel(WebSocketChannel channel, {Object? error}) {
+    if (!identical(_channel, channel)) return;
+
+    _channel = null;
+    _sessionKey = null;
+    _agreedVersion = null;
+    _isAuthenticated = false;
+    _preAuthQueue.clear();
+
+    final sub = _channelSubscription;
+    _channelSubscription = null;
+    try {
+      sub?.cancel();
+    } catch (_) {}
+
+    final controller = _messageController;
+    _messageController = null;
+    if (controller != null && !controller.isClosed) {
+      if (error != null) controller.addError(error);
+      controller.close();
+    }
   }
 
   Future<void> reconnect() async {
@@ -115,7 +136,9 @@ class WebSocketService {
 
   Future<String?> performHandshake() async {
     print('>>> [WS BG] performHandshake() start');
-    if (_channel == null || _messageController == null) {
+    final channel = _channel;
+    final controller = _messageController;
+    if (channel == null || controller == null) {
       throw Exception('Not connected');
     }
 
@@ -123,45 +146,73 @@ class WebSocketService {
     final privateKey = keyPair.privateKey;
     final publicKey = keyPair.publicKey;
 
-    final firstResp = _messageController!.stream.firstWhere(
-          (data) =>
-      data.length == 32 ||
-          data.length >= 35 ||
-          (data.isNotEmpty && data[0] == Protocol.HANDSHAKE_REJECT),
-      orElse: () => throw Exception('No valid handshake response'),
-    ).timeout(const Duration(seconds: 10), onTimeout: () {
-      throw Exception('Handshake timeout');
-    });
+    final completer = Completer<Uint8List>();
+    var timedOut = false;
+    final sub = controller.stream.listen(
+      (data) {
+        if (completer.isCompleted) return;
+        if (data.length == 32 ||
+            data.length >= 35 ||
+            (data.isNotEmpty && data[0] == Protocol.HANDSHAKE_REJECT)) {
+          completer.complete(data);
+        }
+      },
+      onError: (Object e, StackTrace st) {
+        if (!completer.isCompleted) completer.completeError(e, st);
+      },
+      onDone: () {
+        if (!completer.isCompleted && !timedOut) {
+          completer.completeError(Exception('Соединение закрыто'));
+        }
+      },
+    );
 
-    print('>>> [WS BG] Sending HandshakeHello...');
-    _channel?.sink.add(Protocol.buildHandshakeHello(publicKey));
+    try {
+      print('>>> [WS BG] Sending HandshakeHello...');
+      channel.sink.add(Protocol.buildHandshakeHello(publicKey));
 
-    final resp = await firstResp;
-    print('>>> [WS BG] Got handshake response, length: ${resp.length}');
+      final resp = await completer.future.timeout(
+        const Duration(seconds: 10),
+        onTimeout: () {
+          timedOut = true;
+          throw Exception('Handshake timeout');
+        },
+      );
+      print('>>> [WS BG] Got handshake response, length: ${resp.length}');
 
-    if (resp.length == 32) {
-      final serverPublicKey = resp;
+      if (resp.length == 32) {
+        final serverPublicKey = resp;
+        final sharedSecret = CryptoService.computeSharedSecret(privateKey, serverPublicKey);
+        _sessionKey = await CryptoService.deriveKey(sharedSecret);
+        _agreedVersion = 1;
+        print('>>> [WS BG] Handshake OK v1 (old)');
+        return null;
+      }
+
+      final parsed = Protocol.parseHandshakeResponse(resp);
+      if (!parsed.ok) {
+        print('>>> [WS BG] Handshake reject: ${parsed.reason}');
+        return parsed.reason ?? 'Несовместимая версия протокола';
+      }
+
+      _agreedVersion = parsed.agreedVersion;
+      final serverPublicKey = parsed.serverKey!;
+
       final sharedSecret = CryptoService.computeSharedSecret(privateKey, serverPublicKey);
       _sessionKey = await CryptoService.deriveKey(sharedSecret);
-      _agreedVersion = 1;
-      print('>>> [WS BG] Handshake OK v1 (old)');
+      print('>>> [WS BG] Handshake OK v$_agreedVersion');
+
       return null;
+    } catch (e) {
+      // Таймаут или ошибка handshake: канал больше не пригоден для работы.
+      // Закрываем его, чтобы isConnected стал false и следующая попытка
+      // переподключилась (иначе sendAuth падает с "Not ready").
+      print('>>> [WS BG] Handshake failed: $e, closing channel');
+      await disconnect();
+      rethrow;
+    } finally {
+      await sub.cancel();
     }
-
-    final parsed = Protocol.parseHandshakeResponse(resp);
-    if (!parsed.ok) {
-      print('>>> [WS BG] Handshake reject: ${parsed.reason}');
-      return parsed.reason ?? 'Несовместимая версия протокола';
-    }
-
-    _agreedVersion = parsed.agreedVersion;
-    final serverPublicKey = parsed.serverKey!;
-
-    final sharedSecret = CryptoService.computeSharedSecret(privateKey, serverPublicKey);
-    _sessionKey = await CryptoService.deriveKey(sharedSecret);
-    print('>>> [WS BG] Handshake OK v$_agreedVersion');
-
-    return null;
   }
 
   Future<void> sendAuth(
@@ -304,6 +355,14 @@ class WebSocketService {
     _sendData(packet);
   }
 
+  Future<void> sendDeleteMessages(List<int> msgIds, int kind,
+      {int type = 0}) async {
+    if (_channel == null) throw Exception('Not connected');
+    if (msgIds.isEmpty) return;
+    final packet = Protocol.buildDeleteBatchPacket(kind, msgIds, type: type);
+    _sendData(packet);
+  }
+
   Future<void> sendRead(List<({int kind, int msgId})> items) async {
     if (_channel == null) throw Exception('Not connected');
     if (items.isEmpty) return;
@@ -327,11 +386,17 @@ class WebSocketService {
 
     final oldChannel = _channel;
     final oldController = _messageController;
+    final oldSub = _channelSubscription;
 
     _channel = null;
+    _channelSubscription = null;
     _messageController = null;
     _sessionKey = null;
+    _agreedVersion = null;
 
+    try {
+      await oldSub?.cancel();
+    } catch (_) {}
     try {
       await oldChannel?.sink.close(status.normalClosure).timeout(const Duration(seconds: 1));
     } catch (_) {}

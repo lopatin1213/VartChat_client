@@ -3,7 +3,7 @@ import 'dart:convert';
 
 class Protocol {
   static const int MIN_PROTO_VERSION = 3;
-  static const int CURRENT_PROTO_VERSION = 8;
+  static const int CURRENT_PROTO_VERSION = 10;
 
   static const int HANDSHAKE_OK = 0x00;
   static const int HANDSHAKE_REJECT = 0xFF;
@@ -21,6 +21,8 @@ class Protocol {
   static const int MSG_TYPE_REACTION = 0x0B;
   static const int MSG_TYPE_INVALIDATE_CACHE = 0x0C;
   static const int MSG_TYPE_GROUP_STATE = 0x0D;
+  static const int MSG_TYPE_DELETE_BATCH = 0x0E;
+  static const int MSG_TYPE_CHANNEL_STATE = 0x0F;
 
   static const int LOGOUT_TYPE_EXIT = 0;
   static const int LOGOUT_TYPE_DELETE_ACCOUNT = 1;
@@ -202,6 +204,24 @@ class Protocol {
     ByteData.sublistView(packet, 1, 9).setInt64(0, msgId, Endian.big);
     packet[9] = kind;
     if (type != 0) packet[10] = type;
+    return packet;
+  }
+
+  static Uint8List buildDeleteBatchPacket(
+      int kind, List<int> msgIds, {int type = 0}) {
+    final ids = msgIds.where((id) => id != 0).toList();
+    final size = 1 + 1 + 1 + 2 + ids.length * 8;
+    final packet = Uint8List(size);
+    var off = 0;
+    packet[off++] = MSG_TYPE_DELETE_BATCH;
+    packet[off++] = kind;
+    packet[off++] = type;
+    packet[off++] = (ids.length >> 8) & 0xFF;
+    packet[off++] = ids.length & 0xFF;
+    for (final id in ids) {
+      ByteData.sublistView(packet, off, off + 8).setInt64(0, id, Endian.big);
+      off += 8;
+    }
     return packet;
   }
 

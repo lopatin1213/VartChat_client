@@ -174,11 +174,49 @@ class _GroupProfileScreenState extends State<GroupProfileScreen> {
             ),
           ),
         const SizedBox(height: 20),
-        if (state.creator.isNotEmpty)
-          ListTile(
-            leading: const Icon(Icons.workspace_premium),
-            title: const Text('Создатель'),
-            subtitle: Text('@${state.creator}'),
+        const Divider(),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            const Icon(Icons.people_outline, size: 20),
+            const SizedBox(width: 8),
+            Text(
+              state.members.isEmpty && !state.membersVisible
+                  ? 'Участники'
+                  : 'Участники (${state.members.length})',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        if (state.members.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Text(
+              state.membersVisible
+                  ? 'В группе нет участников'
+                  : 'Список участников скрыт настройками группы',
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: Theme.of(context).hintColor,
+                  ),
+            ),
+          )
+        else
+          ...state.members.map(
+            (m) => ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: CircleAvatar(
+                child: Text(
+                  m.username.isEmpty ? '?' : m.username[0].toUpperCase(),
+                ),
+              ),
+              title: Text('@${m.username}'),
+              subtitle: Text(
+                m.role == 'owner'
+                    ? 'Создатель'
+                    : (m.role == 'admin' ? 'Админ' : 'Участник'),
+              ),
+            ),
           ),
         const SizedBox(height: 8),
         OutlinedButton.icon(

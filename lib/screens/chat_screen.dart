@@ -13,6 +13,7 @@ import '../services/protocol.dart';
 import 'user_profile_screen.dart';
 import 'expanded_editor_screen.dart';
 import 'group_profile_screen.dart';
+import 'channel_profile_screen.dart';
 
 typedef ChatMsg = ({
 int id,
@@ -42,6 +43,7 @@ class ChatScreen extends StatefulWidget {
   final int? initialMessageId;
   final void Function(String text) onSendMessage;
   final void Function(int msgId)? onDeleteMessage;
+  final void Function(List<int> msgIds)? onDeleteMessages;
   final void Function(int msgId)? onHideForMe;
   final void Function(int msgId, String newText)? onEditMessage;
   final String Function(String username)? resolveDisplayName;
@@ -77,6 +79,7 @@ class ChatScreen extends StatefulWidget {
     required this.onSendMessage,
     required this.controller,
     this.onDeleteMessage,
+    this.onDeleteMessages,
     this.onHideForMe,
     this.onEditMessage,
     this.onMarkRead,
@@ -119,6 +122,9 @@ class ChatScreenState extends State<ChatScreen> {
 
   int _scrollGeneration = 0;
   bool _isAtBottom = true;
+
+  /// id закреплённого, ближайшего к текущей позиции прокрутки (по-телеграммовски).
+  int? _nearestPinnedId;
   int _lastMessagesLength = 0;
   bool _showEmojiPicker = false;
 
@@ -183,6 +189,7 @@ class ChatScreenState extends State<ChatScreen> {
           if (mounted) _scrollToMessage(goTo);
         });
       }
+      _updateNearestPinned();
     });
 
     final sc = widget.scrollController;
@@ -337,8 +344,90 @@ class ChatScreenState extends State<ChatScreen> {
     if (atBottom != _isAtBottom) {
       setState(() => _isAtBottom = atBottom);
     }
+    _updateNearestPinned();
     if (atBottom) {
       _sendReadForVisible();
+    }
+  }
+
+  /// Находит id нижнего (самого нового) видимого сообщения в области прокрутки.
+  /// Для reverse:true списка это позиция текущей прокрутки.
+  int? _visibleMsgId() {
+    final sc = widget.scrollController;
+    if (sc == null || !sc.hasClients) return null;
+    final viewportH = sc.position.viewportDimension;
+    int? bestId;
+    double bestDy = -double.infinity;
+    for (final m in widget.messages) {
+      if (m.id == 0) continue;
+      final ctx = _msgKeys['msg_${m.id}']?.currentContext;
+      if (ctx == null) continue;
+      final box = ctx.findRenderObject();
+      if (box is! RenderBox) continue;
+      final dy = box.localToGlobal(Offset.zero).dy;
+      // Нижний край сообщения выше низа окна — оно видимое и ниже остальных.
+      if (dy + box.size.height > viewportH) continue;
+      if (dy > bestDy) {
+        bestDy = dy;
+        bestId = m.id;
+      }
+    }
+    return bestId;
+  }
+
+  /// Выбирает закреплённое, ближайшее (по времени) к текущему видимому
+  /// сообщению. Учитывает прокрутку вверх: новые снизу → ближайшее сверху.
+  void _updateNearestPinned() {
+    final pinned = widget.pinnedMessages;
+    if (pinned == null || pinned.isEmpty) {
+      final nn = _nearestPinnedId;
+      if (nn != null) setState(() => _nearestPinnedId = null);
+      return;
+    }
+    final visible = _visibleMsgId();
+    int? target;
+    if (visible == null) {
+      // Ничего не видно — показываем самое свежее закреплённое (низ списка).
+      target = pinned.first.id;
+    } else {
+      int? visibleTs;
+      for (final m in widget.messages) {
+        if (m.id == visible) {
+          visibleTs = m.timestamp;
+          break;
+        }
+      }
+      // Сопоставляем каждому закреплённому время сообщения.
+      final withTs = pinned.map((p) {
+        int? ts;
+        for (final m in widget.messages) {
+          if (m.id == p.id) {
+            ts = m.timestamp;
+            break;
+          }
+        }
+        return (p: p, ts: ts);
+      }).where((x) => x.ts != null).toList()
+        ..sort((a, b) => a.ts!.compareTo(b.ts!));
+
+      if (withTs.isEmpty) {
+        target = pinned.first.id;
+      } else if (visibleTs == null) {
+        // Видимое сообщение без времени — не меняем текущий баннер.
+        return;
+      } else {
+        // Закреплённые, которые уже "пройдены" при прокрутке (на/выше позиции):
+        // их время <= времени видимого сообщения. Из них берём самый свежий —
+        // ближайший снизу к текущей позиции прокрутки.
+        // Если выше закреплённых нет (позиция выше всех) — показываем самое
+        // нижнее (свежее) закреплённое.
+        final passed = withTs.where((x) => x.ts! <= visibleTs!).toList();
+        // Если выше закреплённых нет (позиция выше всех) — самое нижнее (свежее).
+        target = passed.isNotEmpty ? passed.last.p.id : withTs.last.p.id;
+      }
+    }
+    if (target != null && target != _nearestPinnedId) {
+      setState(() => _nearestPinnedId = target);
     }
   }
 
@@ -897,8 +986,12 @@ class ChatScreenState extends State<ChatScreen> {
   void _deleteSelected() {
     final ids = List<int>.from(_selectedIds);
     setState(() => _selectedIds.clear());
-    for (final id in ids) {
-      widget.onDeleteMessage?.call(id);
+    if (widget.onDeleteMessages != null && ids.length > 1) {
+      widget.onDeleteMessages!(ids);
+    } else {
+      for (final id in ids) {
+        widget.onDeleteMessage?.call(id);
+      }
     }
   }
 
@@ -2389,6 +2482,20 @@ class ChatScreenState extends State<ChatScreen> {
               ),
             ),
           ),
+        if (isChannel)
+          IconButton(
+            tooltip: 'Профиль канала',
+            icon: const Icon(Icons.info_outline),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => ChannelProfileScreen(
+                  wsService: widget.wsService,
+                  channel: widget.chatName,
+                ),
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -2602,60 +2709,75 @@ class ChatScreenState extends State<ChatScreen> {
 
   Widget _buildPinnedBanner() {
     final pinned = widget.pinnedMessages ?? const [];
+    if (pinned.isEmpty) return const SizedBox.shrink();
+
+    // Показываем то закреплённое, которое ближе к месту прокрутки.
+    final shown = pinned.indexWhere((p) => p.id == _nearestPinnedId);
+    final current = shown >= 0 ? pinned[shown] : pinned.first;
+    final position = shown >= 0 ? shown + 1 : pinned.length;
+    final total = pinned.length;
+
     return SafeArea(
       bottom: false,
       child: Material(
         color: Theme.of(context).colorScheme.surfaceContainerHighest,
-        child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(
-                    Icons.push_pin,
-                    size: 14,
-                    color: Theme.of(context).colorScheme.primary,
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    'Закреплённые (${pinned.length})',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              for (final p in pinned.take(3))
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () => _scrollToMessage(p.id),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.subdirectory_arrow_right,
-                            size: 12, color: Colors.grey),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            '${p.sender}: ${p.text}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 13),
+        child: InkWell(
+          onTap: () => _scrollToMessage(current.id),
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            Icons.push_pin,
+                            size: 14,
+                            color: Theme.of(context).colorScheme.primary,
                           ),
-                        ),
-                      ],
-                    ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              total > 1 ? 'Закреплённое сообщение · $position/$total' : 'Закреплённое сообщение',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: Theme.of(context).colorScheme.primary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 3),
+                      Row(
+                        children: [
+                          const SizedBox(width: 20),
+                          Expanded(
+                            child: Text(
+                              '${current.sender}: ${current.text}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 13),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
-            ],
+                Icon(
+                  Icons.keyboard_arrow_up,
+                  size: 18,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+              ],
+            ),
           ),
         ),
       ),

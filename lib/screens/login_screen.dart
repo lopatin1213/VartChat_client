@@ -233,7 +233,7 @@ class _LoginScreenState extends State<LoginScreen> {
   /// Подключается к серверу без авторизации: register_check доступен
   /// сразу после handshake, до входа в аккаунт.
   Future<bool> _ensureConnected() async {
-    if (_wsService.isConnected) return true;
+    if (_wsService.isConnected && _wsService.sessionKey != null) return true;
     try {
       await _wsService.connect(_serverAddress);
       final hsErr = await _wsService.performHandshake();
@@ -286,7 +286,7 @@ class _LoginScreenState extends State<LoginScreen> {
       _errorMessage = null;
     });
     try {
-      if (!_wsService.isConnected) {
+      if (!_wsService.isConnected || _wsService.sessionKey == null) {
         await _wsService.connect(_serverAddress);
         final hsErr = await _wsService.performHandshake();
         if (hsErr != null) {

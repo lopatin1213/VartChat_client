@@ -87,6 +87,10 @@ class _ChatListScreenState extends State<ChatListScreen>
 
   final Map<String, List<ChatMsg>> _messages = {};
 
+  /// Сообщения чата, которые получили подтверждение с сервера (id != 0)
+  /// или пришли в истории. Используются для чистки устаревшего кэша.
+  final Map<String, Set<int>> _serverConfirmedIds = {};
+
   /// id сообщения, к которому нужно прокрутить после открытия чата
   /// (переход из поиска). Расходуется при построении ChatScreen.
   int? _pendingScrollToMsgId;
@@ -457,6 +461,8 @@ class _ChatListScreenState extends State<ChatListScreen>
     final chatKey = _chatKeyFor(sender, recipient, isMe);
     final list = _messages.putIfAbsent(chatKey, () => []);
 
+    if (id != 0) _serverConfirmedIds.putIfAbsent(chatKey, () => {}).add(id);
+
     int idx = -1;
 
     if (clientMsgId != 0) {
@@ -523,6 +529,41 @@ class _ChatListScreenState extends State<ChatListScreen>
       reactionsJson: merged.reactionsJson,
     );
     DatabaseService.saveMessage(message);
+  }
+
+  /// Удаляет локальные сообщения чата, которые не подтверждены сервером
+  /// (пришлась полная история, а этих сообщений в ней нет → устаревший кэш).
+  void _purgeUnconfirmed(String chatKey) {
+    final confirmed = _serverConfirmedIds[chatKey] ?? const <int>{};
+    final list = _messages[chatKey];
+    if (list == null || list.isEmpty) return;
+
+    final retained = <ChatMsg>[];
+    final toDeleteIds = <int>[];
+    for (final m in list) {
+      // Сообщения без id (ещё не отправлены/не подтверждены) — не трогаем.
+      if (m.id == 0) {
+        retained.add(m);
+        continue;
+      }
+      // Сообщение есть на сервере (пришло в истории/подтверждено) — оставляем.
+      if (confirmed.contains(m.id)) {
+        retained.add(m);
+        continue;
+      }
+      // Сообщение есть у нас, но не пришло с сервера → удаляем из кэша.
+      toDeleteIds.add(m.id);
+    }
+
+    if (toDeleteIds.isEmpty) return;
+    // Удаляем из БД.
+    for (final id in toDeleteIds) {
+      DatabaseService.deleteMessage(id);
+    }
+    setState(() {
+      _messages[chatKey] = retained;
+    });
+    print('>>> [SYNC] purge unconfirmed for $chatKey: ${toDeleteIds.length}');
   }
 
   void _sendReadForChat(String chatKey) {
@@ -1007,6 +1048,8 @@ class _ChatListScreenState extends State<ChatListScreen>
                 _historyLoading.remove(chatKey);
                 if (count < _historyPageSize) _fullyLoaded[chatKey] = true;
               });
+              // Вся история пришла — чистим устаревший локальный кэш.
+              if (count < _historyPageSize) _purgeUnconfirmed(chatKey);
             }
           }
           return;
@@ -1534,6 +1577,55 @@ class _ChatListScreenState extends State<ChatListScreen>
     }
   }
 
+  /// Массовое удаление: чистит локально все [msgIds] и отправляет их одним
+  /// батч-пакетом MSG_TYPE_DELETE_BATCH на сервер.
+  void _deleteMessagesBatch(String chatKey, List<int> msgIds) {
+    final ids = msgIds.where((id) => id != 0).toList();
+    if (ids.isEmpty) return;
+
+    final idSet = ids.toSet();
+
+    setState(() {
+      for (final entry in _messages.entries) {
+        entry.value.removeWhere((m) => idSet.contains(m.id));
+      }
+      for (final entry in _messages.entries) {
+        final list = entry.value;
+        for (var i = 0; i < list.length; i++) {
+          final m = list[i];
+          if (idSet.contains(m.replyToId)) {
+            list[i] = (
+              id: m.id,
+              clientMsgId: m.clientMsgId,
+              sender: m.sender,
+              text: m.text,
+              isMe: m.isMe,
+              timestamp: m.timestamp,
+              replyToId: 0,
+              readMe: m.readMe,
+              readAny: m.readAny,
+              views: m.views,
+              edited: m.edited,
+              reactionsJson: m.reactionsJson,
+            );
+          }
+        }
+      }
+      _replyToMsgId.removeWhere((_, id) => idSet.contains(id));
+    });
+
+    for (final id in ids) {
+      _replyCache.remove(id);
+      DatabaseService.deleteMessage(id);
+    }
+
+    try {
+      widget.wsService.sendDeleteMessages(ids, _kindForChat(chatKey), type: 0);
+    } catch (e) {
+      print('[ChatList] Ошибка отправки батч-delete: $e');
+    }
+  }
+
   void _hideMessageForMe(String chatKey, int msgId) {
     if (msgId == 0) return;
 
@@ -1580,6 +1672,12 @@ class _ChatListScreenState extends State<ChatListScreen>
   }
 
   void _sendMessage(String chatKey, String text) {
+    // Локальная команда: очистить кэш (сообщения и чаты) на устройстве.
+    final trimmedCmd = text.trim().toLowerCase();
+    if (trimmedCmd == '/clearcache') {
+      _clearLocalCache();
+      return;
+    }
     final replyToId = _replyToMsgId[chatKey] ?? 0;
     final now = DateTime.now().millisecondsSinceEpoch;
     final clientMsgId = DateTime.now().microsecondsSinceEpoch;
@@ -1612,6 +1710,49 @@ class _ChatListScreenState extends State<ChatListScreen>
     );
     _outbox.add(item);
     _trySendOutboxItem(item);
+  }
+
+  /// Команда /clearcache: очищает локальный кэш сообщений и чатов на устройстве.
+  Future<void> _clearLocalCache() async {
+    try {
+      await DatabaseService.clearData();
+    } catch (e) {
+      print('[CACHE] Ошибка очистки Hive: $e');
+    }
+    setState(() {
+      _messages.clear();
+      _pinnedByChat.clear();
+      _serverConfirmedIds.clear();
+      _fullyLoaded.clear();
+      _historyLoading.clear();
+      _typingUsers.clear();
+      _typingTimers.clear();
+    });
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Кэш очищен')),
+      );
+    }
+    // Перезагружаем списки чатов, чтобы UI синхронизировался с пустым кэшем.
+    if (mounted) setState(() {});
+    // Как при входе, запрашиваем свежую историю последних сообщений всех чатов.
+    _reloadHistoriesAfterClear();
+  }
+
+  void _reloadHistoriesAfterClear() {
+    final keys = <String>{
+      for (final c in _contacts) c.username,
+      for (final g in _groups) '#$g',
+      for (final ch in _channels) '&$ch',
+    };
+    for (final key in keys) {
+      _fullyLoaded[key] = false;
+      _historyLoading.remove(key);
+      _requestHistoryInitial(key);
+    }
+    if (_selectedChat != null) {
+      _requestPinnedFor(_selectedChat!, force: true);
+    }
   }
 
   void _editMessage(String chatKey, int msgId, String newText) {
@@ -2451,6 +2592,7 @@ class _ChatListScreenState extends State<ChatListScreen>
       scrollController: _getScrollController(chatKey),
       onSendMessage: (text) => _sendMessage(chatKey, text),
       onDeleteMessage: (msgId) => _deleteMessage(chatKey, msgId),
+      onDeleteMessages: (ids) => _deleteMessagesBatch(chatKey, ids),
       onHideForMe: (msgId) => _hideMessageForMe(chatKey, msgId),
       onEditMessage: (msgId, newText) => _editMessage(chatKey, msgId, newText),
       onMarkRead: (ids) => _markRead(chatKey, ids),
